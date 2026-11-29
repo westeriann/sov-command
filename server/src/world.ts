@@ -50,6 +50,7 @@ import {
   type Demand, type DemandKind, type LawId, type Legislature, type PoliticsPrivate,
 } from '../../shared/politics.ts';
 import { FACTIONS, PILLAR_COLLAPSE_CHANCE, PILLAR_LOYAL, PILLAR_REVOLT, PILLAR_REVOLT_CHANCE, ideologyGap, pillarStability } from '../../shared/society.ts';
+import { MORE_EVENTS, type EventCond, type Fx } from '../../shared/events-more.ts';
 import { EVENTS, EVENT_DAYS, EVENT_PILLARS, type EventKey, type PendingEvent } from '../../shared/events.ts';
 import { ADVISER_AREAS, type AdviserArea } from '../../shared/protocol.ts';
 import { AUTONOMY_COST, CAMPAIGN_COST, CAMPAIGN_DAYS, COALITION_COST, PARTIES_PER_NATION, PARTY_POOL, type Party } from '../../shared/parties.ts';
@@ -106,6 +107,7 @@ export interface NationState {
   event?: PendingEvent; // a decision waiting for the player
   nextEvent?: number; // game day
   flags?: Record<string, number>; // event chains: key -> game day it fires
+  mods?: { until: number; growth?: number; stability?: number; research?: number; build?: number; landAttack?: number }[]; // lasting effects of event answers
   parties?: Party[];
   campaign?: number; // poll bonus for the governing parties until the election
   spy?: { nets: Record<number, number>; building: number[]; counter: number };
@@ -497,6 +499,10 @@ export class World {
     if ((n.gov.oppositionUntil ?? -1) > this.market.day) { e.growth -= 0.002; e.stability += 3; } // a new government's honeymoon
     if ((n.flags?.slump ?? -1) > this.market.day) e.growth -= 0.003; // a long strike
     if ((n.flags?.purge ?? -1) > this.market.day) { e.landAttack -= 0.1; e.landDefense -= 0.1; } // officers purged
+    for (const m of n.mods ?? []) {
+      if (m.until <= this.market.day) continue; // event answers' lasting effects
+      e.growth += m.growth ?? 0; e.stability += m.stability ?? 0; e.research += m.research ?? 0; e.build += m.build ?? 0; e.landAttack += m.landAttack ?? 0;
+    }
     // society: how well the government suits the people, what the factions think, propaganda at home
     if (n.soc) {
       e.stability += this.fit(n);
@@ -3207,10 +3213,12 @@ export class World {
     }
     // decisions
     if (n.event && day - n.event.day >= EVENT_DAYS) this.resolveEvent(n, 0);
-    const chained = Object.entries(n.flags ?? {}).find(([, at]) => at <= day);
+    // follow-ups of earlier answers (flags that are not events are timers for other things)
+    const chained = Object.entries(n.flags ?? {}).find(([k, at]) => at <= day && k in EVENTS);
     if (chained && !n.event) { delete n.flags![chained[0]]; this.raiseEvent(n, chained[0] as EventKey, day); }
+    if (n.mods?.length && day % 30 === 0) n.mods = n.mods.filter((m) => m.until > day);
     if (!n.event && day >= (n.nextEvent ??= day + 30 + (n.id % 40))) {
-      n.nextEvent = day + (human ? 45 : 90) + Math.floor(this.rand() * 45);
+      n.nextEvent = day + (human ? 35 : 75) + Math.floor(this.rand() * 35); // events move the pillars most: often enough to matter
       const key = this.pickEvent(n, day);
       if (key) this.raiseEvent(n, key, day);
     }
@@ -3236,15 +3244,107 @@ export class World {
     if (n.parties && n.gov.nextElection !== undefined && n.gov.nextElection - day < CAMPAIGN_DAYS && n.gov.nextElection - day > 10) pool.push('campaign', 'campaign');
     if ([...this.military.buildings.entries()].some(([p, list]) => this.military.provinces.get(p)?.owner === n.id && list.some((b) => b.damaged))) pool.push('storm_damage');
     if (!this.diplomacy.partners('trade', n.id).length) pool.splice(pool.indexOf('investment'), 1);
-    return pool[Math.floor(this.rand() * pool.length)] ?? null;
+    // the data-driven events: each fits when any of its conditions holds; weights bias the draw
+    const conds = this.eventConds(n, day);
+    const weighted: [EventKey, number][] = pool.map((k) => [k, 1]);
+    for (const [k, d] of Object.entries(MORE_EVENTS)) {
+      if (d.when.includes('chain') || (n.flags?.[`seen_${k}`] ?? -1) > day) continue; // not the same event again within a year
+      if (d.when.some((c) => c === 'any' || conds.has(c))) weighted.push([k, d.weight ?? 1]);
+    }
+    let r = this.rand() * weighted.reduce((s, [, w]) => s + w, 0);
+    for (const [k, w] of weighted) { r -= w; if (r <= 0) { if (k in MORE_EVENTS) n.flags = { ...n.flags, [`seen_${k}`]: day + 365 }; return k; } }
+    return null;
+  }
+
+  /** What a nation's situation is, for which events can come up. */
+  private eventConds(n: NationState, day: number): Set<EventCond> {
+    const e = n.econ, f = n.soc?.factions ?? { military: 50, business: 50, public: 50 };
+    const gdppc = (e.gdp * 1e9) / Math.max(1, e.pop), foes = this.military.enemiesOf(n.id);
+    const c = new Set<EventCond>();
+    if (foes.length) c.add('war'); else c.add('peace');
+    if (e.treasury < 0) c.add('debt');
+    if (gdppc > 25_000) c.add('rich'); else if (gdppc < 6_000) c.add('poor');
+    if ((e.blackout ?? 0) > 0.02) c.add('blackout');
+    if (e.growth > 0.03) c.add('growing'); else if (e.growth < 0.005) c.add('slumping');
+    if (this.portZone(n.id) !== undefined) c.add('coastal');
+    if (n.gov.government === 'democracy') c.add('democracy'); else if (n.gov.government === 'junta') c.add('junta'); else c.add('autocracy');
+    if (n.parties && n.gov.nextElection !== undefined && n.gov.nextElection - day < 120) c.add('election');
+    if (e.shortage > 0.05) c.add('shortage');
+    if (f.public < 40) c.add('lowPublic');
+    if (f.business < 40) c.add('lowBusiness');
+    if (f.military < 40) c.add('lowMilitary');
+    if (n.policy.tax > 35) c.add('highTax');
+    if (e.stability < 45) c.add('unstable'); else if (e.stability > 65) c.add('stable');
+    if (this.diplomacy.partners('trade', n.id).length) c.add('trade');
+    if ([...this.military.buildings].some(([p, l]) => this.military.provinces.get(p)?.owner === n.id && l.some((b) => b.type === 'nuclear_plant' && b.progress >= 1))) c.add('nuclear');
+    if ((n.mil.satellites ?? 0) > 0) c.add('space');
+    if (n.tech.done.length > 30) c.add('research');
+    if (e.gdp > 1500) c.add('big');
+    if (foes.length) {
+      const score = foes.reduce((s, x) => s + this.warScore(n.id, x), 0) / foes.length;
+      if (score < -20) c.add('losing'); else if (score > 20) c.add('winning');
+    }
+    return c;
+  }
+
+  /** Apply a data-driven answer's effects (the same numbers its effect lines show). */
+  private applyFx(n: NationState, fx: Fx, day: number) {
+    const e = n.econ, gdp = e.gdp, f = n.soc?.factions;
+    if (fx.treasury) e.treasury += gdp * fx.treasury;
+    if (fx.gdp) e.gdp *= 1 + fx.gdp;
+    if (fx.stability) e.stability = Math.max(0, Math.min(100, e.stability + fx.stability));
+    if (fx.capital && n.pol) n.pol.capital = Math.max(0, Math.min(MAX_CAPITAL, n.pol.capital + fx.capital));
+    if (fx.support && n.pol) n.pol.support = Math.max(0, Math.min(100, n.pol.support + fx.support));
+    if (fx.research) { if (n.tech.current) n.tech.partial[n.tech.current] = Math.max(0, (n.tech.partial[n.tech.current] ?? 0) + fx.research); }
+    if (fx.pop) e.pop *= 1 + fx.pop;
+    if (fx.mod) { const { days, ...m } = fx.mod; n.mods = [...(n.mods ?? []), { until: day + days, ...m }]; }
+    if (f) for (const [k, v] of Object.entries(fx.pillars ?? {})) f[k as Faction] = Math.max(0, Math.min(100, f[k as Faction] + (v ?? 0)));
+    if (fx.neighbours) for (const x of this.defs.get(n.id)?.neighbours ?? []) this.remember(x, n.id, fx.neighbours);
+    if (fx.chain && this.rand() < (fx.chain.chance ?? 1)) n.flags = { ...n.flags, [fx.chain.key]: day + fx.chain.days };
+    if (fx.risk && this.rand() < fx.risk.chance) {
+      this.applyFx(n, fx.risk.fx, day);
+      this.event('politics', n.id, `${this.defs.get(n.id)!.name}: ${fx.risk.text}.`);
+    }
+  }
+
+  /** How much an AI government likes an answer: shore up its weakest pillars, keep stability, mind the money. */
+  private scoreFx(n: NationState, fx: Fx) {
+    const f = n.soc?.factions ?? { military: 50, business: 50, public: 50 }, e = n.econ;
+    const need = (v: number) => (v < 25 ? 3 : v < 50 ? 1.8 : v < 75 ? 1 : 0.4); // a point matters more the lower the pillar
+    const p = n.personality;
+    const lean = { business: p === 'trader' ? 1.3 : 1, public: p === 'idealist' ? 1.3 : 1, military: p === 'expansionist' ? 1.3 : 1 };
+    let s = 0;
+    for (const [k, v] of Object.entries(fx.pillars ?? {})) s += (v ?? 0) * need(f[k as Faction]) * lean[k as Faction];
+    s += (fx.stability ?? 0) * (e.stability < 40 ? 2.5 : 1.2) + (fx.mod?.stability ?? 0) * (fx.mod?.days ?? 0) / 90;
+    const broke = e.treasury < 0 ? 2.5 : 1;
+    s += (fx.treasury ?? 0) * 1000 * broke + (fx.gdp ?? 0) * 900 + (fx.mod?.growth ?? 0) * 400 * ((fx.mod?.days ?? 0) / 365);
+    s += (fx.capital ?? 0) * 0.15 + (fx.support ?? 0) * 0.3 + (fx.research ?? 0) * 0.01 + (fx.mod?.research ?? 0) * 40 + (fx.neighbours ?? 0) * (p === 'idealist' ? 1 : 0.4);
+    s += (fx.pop ?? 0) * 2000 + (fx.mod?.build ?? 0) * 20 + (fx.mod?.landAttack ?? 0) * (this.military.enemiesOf(n.id).length ? 80 : 10);
+    if (fx.risk) s += this.scoreFx(n, fx.risk.fx) * fx.risk.chance;
+    if (fx.chain) s -= 2 * (fx.chain.chance ?? 1); // trouble deferred is still trouble
+    return s;
   }
 
   private aiChoice(n: NationState, key: EventKey) {
+    const data = MORE_EVENTS[key];
+    if (data) {
+      let best = 0, bestS = -Infinity;
+      data.options.forEach((o, i) => { const s = this.scoreFx(n, o.fx) + this.rand() * 2; if (s > bestS) { bestS = s; best = i; } });
+      return best;
+    }
     const p = n.personality;
     const pref: Partial<Record<EventKey, number>> = {
       strike: p === 'expansionist' ? 1 : p === 'idealist' ? 0 : 2, scandal: 0, boom: p === 'trader' ? 0 : 1, drought: 0, refugees: p === 'idealist' ? 0 : 1,
       breakthrough: 0, gold_rush: 0, boomtown: 1, oil_find: 0, famine: 1, coup_plot: 1, protests: p === 'idealist' ? 0 : 2, campaign: 2, investment: p === 'turtle' ? 1 : 0, storm_damage: 0, spy_caught: 0,
     };
+    // a pillar in trouble comes first: take the answer that best shores it up
+    const f = n.soc?.factions;
+    if (f && Math.min(f.business, f.public, f.military) < 40) {
+      const opts = EVENTS[key]?.options ?? [];
+      let best = pref[key] ?? 0, bestS = -Infinity;
+      opts.forEach((_, i) => { const s = this.scoreFx(n, { pillars: EVENT_PILLARS[`${key}:${i}`] }); if (s > bestS) { bestS = s; best = i; } });
+      return best;
+    }
     return pref[key] ?? 0;
   }
 
@@ -3256,6 +3356,8 @@ export class World {
     const fac = (k: 'military' | 'business' | 'public', v: number) => { if (f) f[k] = Math.max(0, Math.min(100, f[k] + v)); };
     const stab = (v: number) => { e.stability = Math.max(0, Math.min(100, e.stability + v)); };
     const k = `${ev.key}:${i}`;
+    const data = MORE_EVENTS[ev.key]?.options[i];
+    if (data) this.applyFx(n, data.fx, day);
     // the pillars move by the table every answer shows (Business, People, Military)
     for (const [f, v] of Object.entries(EVENT_PILLARS[k] ?? {})) fac(f as 'military' | 'business' | 'public', v);
     switch (k) {

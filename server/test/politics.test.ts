@@ -184,3 +184,30 @@ test('the three pillars: below 50 costs stability, 75 helps; all three below 25 
   assert.equal(n.gov.government, 'junta', 'a coup');
   (w as unknown as { rand: () => number }).rand = rand;
 });
+
+test('data-driven events: answers apply what they list, follow-ups come later, AI picks by its pillars', async () => {
+  const { MORE_EVENTS, fxLines } = await import('../../shared/events-more.ts');
+  const { EVENTS } = await import('../../shared/events.ts');
+  assert.ok(Object.keys(MORE_EVENTS).length >= 40, 'a large pool');
+  for (const [k, d] of Object.entries(MORE_EVENTS)) {
+    assert.equal(EVENTS[k].options.length, d.options.length, k);
+    for (const o of d.options) if (Object.keys(o.fx).length) assert.ok(fxLines(o.fx).length > 0, `${k}: effects in words`);
+    for (const o of d.options) if (o.fx.chain) assert.ok(MORE_EVENTS[o.fx.chain.key] || EVENTS[o.fx.chain.key], `${k}: follow-up ${o.fx.chain.key} exists`);
+  }
+  const w = setup([1]);
+  const n = w.nations.get(1)!;
+  const any = w as unknown as { resolveEvent(n: unknown, i: number): void; aiChoice(n: unknown, k: string): number; rand: () => number };
+  const t0 = n.econ.treasury, gdp = n.econ.gdp, pub = n.soc!.factions.public;
+  n.event = { key: 'recession', day: 0 };
+  any.resolveEvent(n, 0); // a stimulus: −1% of GDP, growth for a year, people and business pleased
+  assert.ok(Math.abs(n.econ.treasury - (t0 - gdp * 0.01)) < 1e-6);
+  assert.equal(n.soc!.factions.public, Math.min(100, pub + 4));
+  assert.ok((n.mods ?? []).some((m) => (m.growth ?? 0) > 0));
+  any.rand = () => 0; // every gamble comes up
+  n.event = { key: 'housing_bubble', day: 0 };
+  any.resolveEvent(n, 1);
+  assert.ok(n.flags?.housing_crash !== undefined, 'the crash is coming');
+  // an AI with angry people picks the answer that pleases them
+  n.soc!.factions = { business: 70, public: 15, military: 60 };
+  assert.equal(any.aiChoice(n, 'pension_reform'), 2, 'fund pensions from the budget');
+});

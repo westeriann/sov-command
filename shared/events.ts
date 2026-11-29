@@ -3,9 +3,13 @@
 // show them); the server applies the same effects. Unanswered events take the
 // first option after EVENT_DAYS. AI governments choose by their character.
 
-export type EventKey =
+import { MORE_EVENTS, fxLines } from './events-more';
+
+type CoreKey =
   | 'strike' | 'scandal' | 'boom' | 'drought' | 'refugees' | 'breakthrough' | 'gold_rush' | 'boomtown'
   | 'oil_find' | 'famine' | 'coup_plot' | 'protests' | 'campaign' | 'investment' | 'storm_damage' | 'spy_caught';
+/** Any event: the hand-made core ones and the data-driven ones (events-more.ts). */
+export type EventKey = CoreKey | (string & {});
 
 export interface EventOption { text: string; effects: [string, 'good' | 'bad' | 'info'][] }
 export interface EventDef { title: string; text: string; options: EventOption[] }
@@ -14,7 +18,7 @@ const G = (t: string): [string, 'good'] => [t, 'good'];
 const B = (t: string): [string, 'bad'] => [t, 'bad'];
 const I = (t: string): [string, 'info'] => [t, 'info'];
 
-export const EVENTS: Record<EventKey, EventDef> = {
+const CORE_EVENTS: Record<CoreKey, EventDef> = {
   strike: {
     title: 'General strike',
     text: 'The unions have called a general strike over wages. Ports are idle and factories silent.',
@@ -151,6 +155,15 @@ export const EVENTS: Record<EventKey, EventDef> = {
   },
 };
 
+/** Every event, with each data-driven answer's effects in words (from the same numbers the server applies). */
+export const EVENTS: Record<string, EventDef> = {
+  ...CORE_EVENTS,
+  ...Object.fromEntries(Object.entries(MORE_EVENTS).map(([k, d]) => [k, {
+    title: d.title, text: d.text,
+    options: d.options.map((o) => ({ text: o.text, effects: [...fxLines(o.fx), ...(o.note ? [[o.note, 'info'] as [string, 'info']] : [])] })),
+  }])),
+};
+
 /** Unanswered events take the first option after this many game days. */
 export const EVENT_DAYS = 30;
 
@@ -181,7 +194,7 @@ export const EVENT_PILLARS: Record<string, Partial<Record<'business' | 'public' 
 {
   const VAGUE = new Set(['business is annoyed', 'business is not', 'the military approves', 'the military is furious', 'the military is pleased', 'the public is angry', 'the public is pleased', 'the public sours']);
   const NAME = { business: 'Business', public: 'People', military: 'Military' } as const;
-  for (const [key, def] of Object.entries(EVENTS)) {
+  for (const [key, def] of Object.entries(CORE_EVENTS)) {
     def.options.forEach((o, i) => {
       o.effects = o.effects.filter(([t]) => !VAGUE.has(t));
       for (const [k, v] of Object.entries(EVENT_PILLARS[`${key}:${i}`] ?? {})) {
