@@ -6,6 +6,7 @@
 // state and other nations' public views. It acts only through World.submit().
 // Today it sets national policy; each later stage adds a module here
 // (budget, production, army, diplomacy) behind the same think() call.
+import { MEGAPROJECTS, MEGA_IDS, type MegaId } from '../../shared/endgame.ts';
 import { BUDGET_KEYS, normalizeBudget, type Budget } from '../../shared/economy.ts';
 import { FOCI, LIMITS, PERSONALITIES, type Focus, type Order, type Personality, type Policy } from '../../shared/protocol.ts';
 import { UNIT_SPECS, distanceKm, domainOf, type UnitType } from '../../shared/military.ts';
@@ -81,6 +82,12 @@ export function personalityFor(seed: number, nationId: number): Personality {
   return PERSONALITIES[Math.floor(r * PERSONALITIES.length)];
 }
 
+/** The great works each character reaches for first (after the starship). */
+const PREFERRED_MEGA: Record<string, MegaId[]> = {
+  trader: ['world_exchange', 'space_elevator'], expansionist: ['planetary_shield', 'dyson_array'], turtle: ['planetary_shield', 'climate_engine'],
+  idealist: ['climate_engine', 'digital_archive', 'orbital_habitats'], opportunist: ['dyson_array', 'space_elevator'],
+};
+
 export class AiBrain {
   random: () => number;
 
@@ -131,6 +138,7 @@ export class AiBrain {
     let target = TAX[p] + (focusNow === 'military' ? 4 : 0) + Math.round((this.random() - 0.5) * 3);
     if (debt > 0.3) target += 3;
     if (e.stability < 40) target -= 3;
+    if ((n.soc?.factions.business ?? 50) < 40) target -= 2; // business hates high taxes
     if (e.treasury > 0.3 * e.gdp) target -= 2;
     // keep the books near balance: spending is about 24% of GDP, plus the upkeep of laws
     const balanced = 24 * (n.pol?.laws.includes('austerity') ? 0.9 : 1) + (n.pol?.laws ?? []).length * 0.15;
@@ -144,6 +152,13 @@ export class AiBrain {
     want.military += 3 * players;
     if (e.stability < 45) { want.welfare += 10; want.military -= 5; want.infrastructure -= 5; }
     if (e.shortage > 0.05) { want.infrastructure += 8; want.research -= 4; want.military -= 4; }
+    // the three pillars: spend on whichever group is turning against us
+    const f = n.soc?.factions;
+    if (f) {
+      if (f.public < 45) { want.welfare += 6; want.research -= 3; want.military -= 3; }
+      if (f.military < 45) { want.military += 6; want.welfare -= 3; want.research -= 3; }
+      if (f.business < 45) { want.infrastructure += 4; want.welfare -= 2; want.military -= 2; }
+    }
     const budget = normalizeBudget(want, e.budget);
     const orders: Order[] = [];
     if (Object.keys(policy).length) orders.push({ kind: 'policy', policy });
@@ -186,6 +201,9 @@ export class AiBrain {
       }
     }
     if (!enemies.length) orders.push(...this.diplomacyOrders(n));
+    orders.push(...this.balanceOfPower(n, enemies, units.length));
+    const mega = this.megaOrder(n, enemies.length > 0);
+    if (mega) orders.push(mega);
     orders.push(...this.strategicOrders(n, enemies.length > 0));
     orders.push(...this.covertOrders(n, enemies));
     // keep the people on side: campaign at home when restless
@@ -213,7 +231,12 @@ export class AiBrain {
         })
         .filter((t) => !(t.controller === 'human' && Date.now() - (t.claimedAt ?? 0) < 2 * 3_600_000));
       const goal: WarGoal = p === 'expansionist' ? (this.random() < 0.5 ? 'conquest' : 'subjugate') : this.random() < 0.5 ? 'reparations' : 'conquest';
-      if (targets.length) orders.push({ kind: 'war', target: targets[Math.floor(this.random() * targets.length)].id, goal });
+      // the best target: weakly defended for its wealth, justified by a claim, and best of all the runaway leader
+      const leader = w.frontrunner()?.id;
+      const worth = (t: NationState) => (t.econ.gdp / (1 + (w.publicView(t).army ?? 0))) * (w.justified(me, t.id) ? 2 : 1) * (t.id === leader ? 2.5 : 1)
+        * (m.enemiesOf(t.id).length ? 1.5 : 1) * (0.8 + 0.4 * this.random());
+      const pick = targets.sort((a, b) => worth(b) - worth(a))[0];
+      if (pick) orders.push({ kind: 'war', target: pick.id, goal });
     }
     if (!enemies.length) return orders;
 
@@ -344,6 +367,9 @@ export class AiBrain {
     const friendly = (them.policy.focus === 'diplomacy' ? 0.2 : 0) + 0.15 - gap * 0.12 + op * 0.004; // like-minded, well-liked nations are trusted
     const dominant = w.powerOf(from) > 0.15 && w.powerOf(from) > w.powerOf(me) * 3 ? 0.35 : 0; // wary of a power that could swallow us
     if (deal.kind === 'gift') return true;
+    // nobody wants to help the nation running away with the match: no new treaties with it, except peace
+    const leader = w.frontrunner();
+    if (leader?.id === from && !['truce', 'peace', 'nap'].includes(deal.kind) && !w.diplomacy.allied(me, from)) return false;
     if (deal.kind === 'truce') return w.warScore(me, from) <= 10 || this.warDays(me, from) > 120; // losing, or tired of it
     if (deal.kind === 'nap') return op >= -15 || w.powerOf(from) > w.powerOf(me) * 1.5;
     if (deal.kind === 'access') return op >= 25 && !w.military.enemiesOf(from).some((x) => w.diplomacy.has('trade', me, x));
@@ -504,6 +530,43 @@ export class AiBrain {
   }
 
   private plans = new Map<number, { target: number; staging: number; since: number }>();
+
+  /**
+   * When one nation runs away with the match, the rest gang up: friendly nations ally against it, cut its
+   * trade, and pile into a war it is already fighting if they border it and can field an army.
+   */
+  private balanceOfPower(n: NationState, enemies: number[], army: number): Order[] {
+    const w = this.world, d = w.diplomacy, m = w.military, me = n.id, p = n.personality;
+    const leader = w.frontrunner();
+    if (!leader || leader.id === me || d.allied(me, leader.id) || d.blocOf(me)?.members.includes(leader.id)) return [];
+    const orders: Order[] = [];
+    const nearLeader = new Set(w.defs.get(leader.id)?.neighbours ?? []);
+    // a coalition: allies among the other worried nations, neighbours of the leader first
+    if (d.partners('alliance', me).length < MAX_ALLIANCES && this.random() < 0.06) {
+      const pool = [...w.nations.values()].filter((x) => x.id !== me && x.id !== leader.id && !x.annexedBy && !d.has('alliance', me, x.id) && !d.pending(me, x.id, 'alliance')
+        && !d.allied(x.id, leader.id) && !m.atWar(me, x.id) && w.opinion(me, x.id).total > -20)
+        .sort((a, b) => (nearLeader.has(b.id) ? 1 : 0) - (nearLeader.has(a.id) ? 1 : 0) || w.powerOf(b.id) - w.powerOf(a.id));
+      if (pool[0]) orders.push({ kind: 'propose', target: pool[0].id, deal: { kind: 'alliance' } });
+    }
+    // squeeze its economy (traders are slow to give up the business)
+    if (!d.embargoed(me, leader.id) && this.random() < (p === 'trader' ? 0.01 : 0.03)) orders.push({ kind: 'embargo', target: leader.id, on: true });
+    // pile in: it is already at war, we border it, and we can field a real army
+    if (!enemies.includes(leader.id) && !enemies.length && nearLeader.has(me) && m.enemiesOf(leader.id).length && !d.has('nap', me, leader.id)
+      && army >= (w.publicView(w.nations.get(leader.id)!).army ?? 0) * 0.35 && army >= 6 && this.random() < (p === 'turtle' ? 0.01 : 0.03)
+      && !(w.publicView(w.nations.get(leader.id)!).nuclear && !(n.mil.warheads ?? 0))) {
+      orders.push({ kind: 'war', target: leader.id, goal: 'reparations' });
+    }
+    return orders;
+  }
+
+  /** A great work, when the technology is there, the books are healthy and the country is at peace. */
+  private megaOrder(n: NationState, atWar: boolean): Order | undefined {
+    if (n.mega || atWar || n.econ.treasury < n.econ.gdp * 0.05 || this.random() > 0.2) return undefined;
+    const have = new Set(n.tech.done), done = new Set(n.megaDone ?? []);
+    const order: MegaId[] = ['starship', ...(PREFERRED_MEGA[n.personality] ?? []), ...MEGA_IDS];
+    const id = order.find((x) => !done.has(x) && have.has(MEGAPROJECTS[x].needs) && MEGAPROJECTS[x].cost / MEGAPROJECTS[x].days * 365 < n.econ.gdp * 0.08);
+    return id ? { kind: 'megaproject', id } : undefined;
+  }
 
   /** Troops by sea, when the enemy cannot be reached by land. */
   private amphibious(n: NationState, enemies: number[], units: { id: number; province: number; next?: number; fighting?: boolean; strength: number; type: UnitType }[], enemyPower: Map<number, number>): Order[] {

@@ -229,5 +229,8 @@ test('endgame: megaprojects are built day by day; the starship wins the match; a
   assert.ok(w.season.crisis && !w.season.crisis.over, 'a crisis strikes');
   for (const x of w.nations.values()) { if (x.event?.key.startsWith('crisis_')) any.resolveEvent(x, 0); else if (!w.season.crisis!.aid.includes(x.id)) w.season.crisis!.aid.push(x.id); }
   any.crisisDay(any.market.day + 1);
+  assert.notEqual(w.season.crisis!.over, true, 'help shortens a crisis, but not to nothing');
+  const { CRISES } = await import('../../shared/endgame.ts');
+  any.crisisDay(w.season.crisis!.since + Math.ceil(CRISES[w.season.crisis!.kind].days * 0.4));
   assert.equal(w.season.crisis!.over, true, 'ended early');
 });

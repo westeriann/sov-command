@@ -33,6 +33,12 @@ export function pillarStability(v: number) {
   return -8;
 }
 
+/** Move a pillar: gains shrink as it nears 100 and losses as it nears 0, so no group stays loyal (or furious) for ever. */
+export function shiftPillar(cur: number, v: number) {
+  const k = v > 0 ? Math.min(1, (100 - cur) / 40) : Math.min(1, cur / 40);
+  return Math.max(0, Math.min(100, cur + v * Math.max(0.15, k)));
+}
+
 /** In words: how a group stands, for its bar. */
 export function pillarState(v: number): { label: string; level: 'good' | 'ok' | 'warn' | 'bad' } {
   if (v >= PILLAR_LOYAL) return { label: 'Loyal', level: 'good' };

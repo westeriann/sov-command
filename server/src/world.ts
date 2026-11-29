@@ -49,7 +49,7 @@ import {
   DECREE_DISCOUNT, HIGH_TAX, HIGH_TAX_SUPPORT, LAWS, LAW_IDS, LEGISLATURE, MAX_CAPITAL, WAR_SUPPORT, lawVote,
   type Demand, type DemandKind, type LawId, type Legislature, type PoliticsPrivate,
 } from '../../shared/politics.ts';
-import { FACTIONS, PILLAR_COLLAPSE_CHANCE, PILLAR_LOYAL, PILLAR_REVOLT, PILLAR_REVOLT_CHANCE, ideologyGap, pillarStability } from '../../shared/society.ts';
+import { FACTIONS, shiftPillar, PILLAR_COLLAPSE_CHANCE, PILLAR_LOYAL, PILLAR_REVOLT, PILLAR_REVOLT_CHANCE, ideologyGap, pillarStability } from '../../shared/society.ts';
 import { CRISES, CRISIS_AID_SHARE, CRISIS_CHANCE, CRISIS_FROM_DAY, CRISIS_GAP, CRISIS_KINDS, DIPLOMATIC_SHARE, ECONOMIC_SHARE, MEGAPROJECTS, VICTORIES, type CrisisKind, type MegaId, type VictoryKind } from '../../shared/endgame.ts';
 import { MORE_EVENTS, type EventCond, type Fx } from '../../shared/events-more.ts';
 import { EVENTS, EVENT_DAYS, EVENT_PILLARS, type EventKey, type PendingEvent } from '../../shared/events.ts';
@@ -901,6 +901,23 @@ export class World {
           p: Object.fromEntries(live.map((n) => [n.id, [...this.military.provinces.values()].filter((q) => q.kind === 'land' && this.military.controller(q.id) === n.id).length])),
         }));
     }
+  }
+
+  /**
+   * The nation running away with the match, if any: a big share of world power, or well down a road to
+   * victory (domination, the economy, a great bloc, the starship). Everyone else starts to worry.
+   */
+  frontrunner(): { id: number; why: string } | undefined {
+    const s = this.season;
+    if (s.winner !== undefined) return undefined;
+    const top = [...this.power.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (s.dominance >= 15 && top) return { id: top[0], why: 'close to dominating the world' };
+    const p = s.paths;
+    if (p?.economic && p.economic.days >= 30) return { id: p.economic.nation, why: 'close to an economic victory' };
+    if (p?.diplomatic && p.diplomatic.days >= 25) return { id: p.diplomatic.nation, why: 'leading a bloc that holds half the world' };
+    for (const n of this.nations.values()) if (n.mega?.id === 'starship' && n.mega.days >= MEGAPROJECTS.starship.days * 0.4) return { id: n.id, why: 'building the starship' };
+    if (top && top[1] >= 0.25) return { id: top[0], why: 'the most powerful nation by far' };
+    return undefined;
   }
 
   /** One nation dominates the world: the match is won. Recorded, rewarded and announced once; the world keeps going. */
@@ -2287,8 +2304,9 @@ export class World {
       // factions
       const lost = 1 - this.controlOf(n.id);
       const target = {
-        military: 30 + e.budget.military * 1.5 - lost * 80 + (n.gov.government === 'junta' ? 20 : 0) - (e.short.oil > 0.1 ? 15 : 0),
-        business: 50 + e.growth * 800 - (n.policy.tax - 25) * 2 + d.partners('trade', n.id).length * 3 - (e.blackout ?? 0) * 100 - d.embargoes.filter((x) => x.to === n.id).length * 5,
+        // where each group settles with no events: a typical government sits near 55-65, room to rise and to fall
+        military: 26 + e.budget.military * 1.3 - lost * 80 + (n.gov.government === 'junta' ? 15 : 0) - (e.short.oil > 0.1 ? 15 : 0),
+        business: 42 + Math.min(0.04, e.growth) * 450 - (n.policy.tax - 25) * 2 + Math.min(4, d.partners('trade', n.id).length) * 2 - (e.blackout ?? 0) * 100 - d.embargoes.filter((x) => x.to === n.id).length * 5,
         public: 20 + e.budget.welfare * 0.8 + (e.stability - 50) * 0.5 - (atWar ? 10 : 0) - (e.blackout ?? 0) * 80 - (n.gov.government === 'junta' ? 10 : 0),
       };
       for (const l of n.pol?.laws ?? []) {
@@ -2297,7 +2315,7 @@ export class World {
       }
       // policies pull on the pillars only slowly: events and how they are answered move them most
       for (const f of ['military', 'business', 'public'] as Faction[]) {
-        s.factions[f] += (Math.max(0, Math.min(100, target[f])) - s.factions[f]) * 0.006;
+        s.factions[f] += (Math.max(0, Math.min(100, target[f])) - s.factions[f]) * 0.009;
       }
       this.pillarsDay(n);
       // propaganda costs money; abroad it unsettles the target and pulls its people toward ours
@@ -2986,7 +3004,7 @@ export class World {
       if (!human && this.rand() < 1 / 90) {
         const r = this.rand();
         let text: string;
-        const pillar = (k: 'military' | 'business' | 'public', v: number) => { if (n.soc) n.soc.factions[k] = Math.max(0, Math.min(100, n.soc.factions[k] + v)); };
+        const pillar = (k: 'military' | 'business' | 'public', v: number) => { if (n.soc) n.soc.factions[k] = shiftPillar(n.soc.factions[k], v); };
         if (r < 0.2) { e.gdp *= 1.005; pillar('business', 6); text = 'an investment boom lifts the economy'; }
         else if (r < 0.35) { e.stability -= 6; pillar('public', -8); text = 'a general strike paralyses the country (−6 stability)'; }
         else if (r < 0.5) { e.gdp *= 0.993; e.stability -= 3; text = 'floods and storms damage cities and farmland'; }
@@ -3303,11 +3321,13 @@ export class World {
     const s = this.season, cr = s.crisis;
     const live = [...this.nations.values()].filter((x) => !x.annexedBy);
     if (cr && !cr.over) {
-      if (day >= cr.until || cr.aid.length >= Math.ceil(live.length * CRISIS_AID_SHARE)) {
+      const ranOut = day >= cr.until;
+      const helped = cr.aid.length >= Math.ceil(live.length * CRISIS_AID_SHARE) && day - cr.since >= CRISES[cr.kind].days * 0.4; // help shortens it, but never to nothing
+      if (ranOut || helped) {
         cr.over = true;
         cr.until = Math.min(cr.until, day);
         for (const n of live) this.effectCache.delete(n.id);
-        this.event('world', undefined, `${CRISES[cr.kind].name}: ${day >= cr.until ? 'the worst is over.' : `the world's response has ended it early (${cr.aid.length} nations helped).`}`);
+        this.event('world', undefined, `${CRISES[cr.kind].name}: ${ranOut ? 'the worst is over.' : `the world's response has ended it early (${cr.aid.length} nations helped).`}`);
       }
       return;
     }
@@ -3442,7 +3462,7 @@ export class World {
     if (fx.research) { if (n.tech.current) n.tech.partial[n.tech.current] = Math.max(0, (n.tech.partial[n.tech.current] ?? 0) + fx.research); }
     if (fx.pop) e.pop *= 1 + fx.pop;
     if (fx.mod) { const { days, ...m } = fx.mod; n.mods = [...(n.mods ?? []), { until: day + days, ...m }]; }
-    if (f) for (const [k, v] of Object.entries(fx.pillars ?? {})) f[k as Faction] = Math.max(0, Math.min(100, f[k as Faction] + (v ?? 0)));
+    if (f) for (const [k, v] of Object.entries(fx.pillars ?? {})) f[k as Faction] = shiftPillar(f[k as Faction], v ?? 0);
     if (fx.neighbours) for (const x of this.defs.get(n.id)?.neighbours ?? []) this.remember(x, n.id, fx.neighbours);
     if (fx.chain && this.rand() < (fx.chain.chance ?? 1)) n.flags = { ...n.flags, [fx.chain.key]: day + fx.chain.days };
     if (fx.risk && this.rand() < fx.risk.chance) {
@@ -3497,7 +3517,7 @@ export class World {
     const ev = n.event!;
     n.event = undefined;
     const e = n.econ, gdp = e.gdp, day = this.market.day, pol = n.pol!, f = n.soc?.factions;
-    const fac = (k: 'military' | 'business' | 'public', v: number) => { if (f) f[k] = Math.max(0, Math.min(100, f[k] + v)); };
+    const fac = (k: 'military' | 'business' | 'public', v: number) => { if (f) f[k] = shiftPillar(f[k], v); };
     const stab = (v: number) => { e.stability = Math.max(0, Math.min(100, e.stability + v)); };
     const k = `${ev.key}:${i}`;
     const data = MORE_EVENTS[ev.key]?.options[i];
