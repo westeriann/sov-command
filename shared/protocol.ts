@@ -205,6 +205,7 @@ export type Order =
   | { kind: 'budget'; budget: Partial<Budget> }
   | { kind: 'recruit'; unit: UnitType }
   | { kind: 'move'; units: number[]; to: number }
+  | { kind: 'invade'; units: number[]; to: number } // by sea, even where a way by land exists
   | { kind: 'halt'; units: number[] }
   | { kind: 'mission'; units: number[]; mission: Mission | null }
   | { kind: 'war'; target: number; goal?: WarGoal }

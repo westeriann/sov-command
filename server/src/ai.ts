@@ -235,6 +235,11 @@ export class AiBrain {
       orders.push(...this.amphibious(n, enemies, units, enemyPower));
       return orders;
     }
+    // a big army on a stuck front, with the seas ours: open a second front by sea now and then
+    if (units.filter((u) => u.next === undefined && !u.fighting).length >= 10 && this.random() < 0.08) {
+      const landing = this.amphibious(n, enemies, units, enemyPower);
+      if (landing.length) return [...orders, ...landing];
+    }
     const stacks = new Map<number, number[]>();
     for (const u of units) {
       if (u.next !== undefined || u.fighting) continue;
@@ -509,11 +514,23 @@ export class AiBrain {
     const theirFleet = [...m.units.values()].filter((u) => enemies.includes(u.nation) && domainOf(u.type) === 'sea' && seen.has(u.province))
       .reduce((s, u) => s + UNIT_SPECS[u.type].defense * u.strength / 100, 0);
     if (fleet < theirFleet * 1.2 + 2) return [];
+    // a beach worth taking: lightly held, with a port (supply), near our own coast
+    const cap = m.provinces.get(w.defs.get(me)?.capital ?? -1)?.label ?? [0, 0];
     const coasts = [...m.provinces.values()].filter((p) => p.kind === 'land' && enemies.includes(m.controller(p.id) ?? -1) && p.adj.some((q) => m.provinces.get(q)?.kind === 'sea'));
-    const target = coasts.sort((a, b) => (enemyPower.get(a.id) ?? 0) - (enemyPower.get(b.id) ?? 0))[0];
-    const idle = units.filter((u) => u.next === undefined && !u.fighting);
-    const force = idle.slice(0, Math.ceil(idle.length * 0.6)).map((u) => u.id);
-    return target && force.length >= 3 ? [{ kind: 'move', units: force, to: target.id }] : [];
+    const value = (p: (typeof coasts)[number]) => (enemyPower.get(p.id) ?? 0) * 3 - (m.built(p.id, 'port') ? 6 : 0) - p.pop / 2e6 + distanceKm(cap as [number, number], p.label) / 800;
+    const target = coasts.sort((a, b) => value(a) - value(b))[0];
+    const idle = units.filter((u) => u.next === undefined && !u.fighting && m.provinces.get(u.province)?.kind === 'land');
+    // marines first, then the rest: a solid landing force, but never the whole home army
+    idle.sort((a, b) => (a.type === 'marines' ? 0 : 1) - (b.type === 'marines' ? 0 : 1));
+    const force = idle.slice(0, Math.ceil(idle.length * 0.5)).map((u) => u.id);
+    if (!target || force.length < 3) return [];
+    // the fleet goes ahead to the zone off the beach: it shields the transports, covers the landing and supplies the troops ashore
+    const zone = target.adj.find((q) => m.provinces.get(q)?.kind === 'sea');
+    const ships = m.unitsOf(me).filter((u) => domainOf(u.type) === 'sea' && u.next === undefined && u.type !== 'submarines').map((u) => u.id);
+    const orders: Order[] = [];
+    if (zone !== undefined && ships.length) orders.push({ kind: 'move', units: ships.slice(0, Math.max(2, Math.ceil(ships.length * 0.7))), to: zone });
+    orders.push({ kind: 'invade', units: force, to: target.id });
+    return orders;
   }
 
   /**

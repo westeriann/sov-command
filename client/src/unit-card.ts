@@ -15,6 +15,8 @@ export interface CardActions {
   halt(units: number[]): void;
   standDown(units: number[]): void;
   general(unit: number): void;
+  /** A naval invasion: board transports at a coast of ours and sail to this province. */
+  invade(units: number[], to: number): void;
   toast(text: string): void;
 }
 
@@ -24,6 +26,8 @@ export class UnitCard {
   private el: HTMLElement;
   /** True while an order waits for a click on the map (Q). */
   arming = false;
+  /** The armed order is a naval invasion (I), not a march. */
+  private invading = false;
   private cycle = 0;
 
   constructor(root: HTMLElement, private map: MLMap, private game: Game, private pol: Political, private forces: Forces, private actions: CardActions) {
@@ -59,6 +63,14 @@ export class UnitCard {
         run: () => this.arm(!this.arming),
       },
       {
+        key: 'I', code: 'invade', on: this.arming && this.invading, show: sel.some((u) => domainOf(u.type) === 'land'),
+        label: 'Invade by sea',
+        tip: tip('Naval invasion (I)', 'Then left-click an enemy coast', 'The troops march to the best port or coast of ours, board transports and sail there, even where a way by land exists',
+          ['Warships of ours in the zones they cross shield the transports; off the beach they cover the landing (85% strength instead of 60% for two days) and keep the troops ashore supplied', 'good'],
+          ['Caught at sea by enemy warships without escort, transports suffer badly', 'bad'], 'Marines land at full strength'),
+        run: () => this.arm(!(this.arming && this.invading), true),
+      },
+      {
         key: 'H', code: 'halt', show: sel.some((u) => u.next !== undefined), label: 'Halt',
         tip: tip('Halt (H)', 'Stop after reaching the next province'),
         run: () => { this.actions.halt(ids); this.actions.toast(`${ids.length} unit${ids.length > 1 ? 's' : ''} will halt after this leg`); },
@@ -86,8 +98,9 @@ export class UnitCard {
     ];
   }
 
-  private arm(on: boolean) {
+  private arm(on: boolean, invade = false) {
     this.arming = on && this.selection().length > 0;
+    this.invading = this.arming && invade;
     this.map.getCanvas().style.cursor = this.arming ? 'crosshair' : '';
     document.body.classList.toggle('arming', this.arming);
     this.render();
@@ -98,6 +111,13 @@ export class UnitCard {
     if (!this.arming) return false;
     this.arm(false);
     if (!province) return true;
+    if (this.invading) {
+      const land = this.selection().filter((u) => domainOf(u.type) === 'land').map((u) => u.id);
+      this.invading = false;
+      this.actions.invade(land, province.id);
+      this.actions.toast(`${land.length} unit${land.length > 1 ? 's' : ''} ordered to invade ${province.name} by sea`);
+      return true;
+    }
     const n = this.selection().length;
     const r = this.forces.preview(province.id);
     this.forces.orderAt(province.id);

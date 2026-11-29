@@ -489,7 +489,7 @@ let soundRef: Sound | null = null;
     if (mod) { hudRoot.querySelector<HTMLElement>(`[data-module="${mod}"]`)?.click(); ev.preventDefault(); }
     else if (ev.key.toLowerCase() === 'c') hudRoot.querySelector<HTMLElement>('[data-open="chat"]')?.click();
     else if (ev.key.toLowerCase() === 'g') tutorial?.start();
-    else if (ev.key.toLowerCase() === 'i') manual.toggle();
+    else if (ev.key.toLowerCase() === 'i' && !document.querySelector('.unit-card:not([hidden])')) manual.toggle(); // with units selected, I is the naval invasion
     else if (ev.key === 'Home') go('do:capital'); // back to my nation
     else if (ev.key === '?') shortcuts.hidden = !shortcuts.hidden;
     else if (ev.key === 'Escape' && ![economy.isOpen, market.isOpen, forces?.isOpen, diplomacy?.isOpen, research?.isOpen, rankings?.isOpen, politics.isOpen, espionage.isOpen, records.isOpen, !shortcuts.hidden].some(Boolean) && !(forces?.selected.size)
@@ -640,6 +640,7 @@ let soundRef: Sound | null = null;
     halt: (units) => conn.send({ t: 'order', order: { kind: 'halt', units } }),
     standDown: (units) => conn.send({ t: 'order', order: { kind: 'mission', units, mission: null } }),
     general: (unit) => conn.send({ t: 'order', order: { kind: 'general', unit } }),
+    invade: (units, to) => conn.send({ t: 'order', order: { kind: 'invade', units, to } }),
     toast: (text) => hud.toast(text),
   });
   forces.onSelectionChange = () => { hud.refreshSelection(); card.render(); };

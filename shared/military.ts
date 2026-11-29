@@ -46,6 +46,10 @@ export const UNIT_ROLE: Partial<Record<UnitType, string>> = {
 };
 /** Ordinary troops storming ashore fight at this strength for two days. */
 export const BEACHHEAD = 0.6;
+/** Landing under the guns of our own warships offshore: the beachhead is far easier. */
+export const BEACHHEAD_COVERED = 0.85;
+/** How much each escorting warship shields troop transports from enemy warships in the same zone. */
+export const ESCORT_SHIELD = 1;
 /** Air units that fly support and bombing missions (fighters only patrol). */
 export const STRIKERS: UnitType[] = ['strike', 'drones', 'bombers'];
 export const SATELLITE_COST = 10;

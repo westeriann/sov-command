@@ -165,3 +165,29 @@ test('terrain: tanks hit hard on open ground and founder in the mountains', () =
   assert.ok(open.infLeft < hills.infLeft, `defenders suffer more on the steppe (${open.infLeft.toFixed(1)}) than in the mountains (${hills.infLeft.toFixed(1)})`);
   assert.ok(open.tankLeft > hills.tankLeft, `tanks suffer less on the steppe (${open.tankLeft.toFixed(1)}) than in the mountains (${hills.tankLeft.toFixed(1)})`);
 });
+
+test('a naval invasion sails round even where a land route exists; warships offshore keep the landing supplied', () => {
+  // the strip 1..8, with a sea zone 9 off both ends (1 and 8 are coasts)
+  const coast: Province[] = provinces.map((p) => ({ ...p, adj: p.id === 1 || p.id === 8 ? [...p.adj, 9] : [...p.adj] }));
+  coast.push({ id: 9, kind: 'sea', label: [3.5, -2], terrain: 'ocean', adj: [1, 8], owner: undefined, pop: 0, name: 'Sea' } as unknown as Province);
+  const w = new World(openDb(':memory:'), 1, defs, opts, coast);
+  w.military.units.clear();
+  w.claim({ id: 1, name: 'alice', guest: false }, 1);
+  w.claim({ id: 2, name: 'bob', guest: false }, 2);
+  const m = w.military;
+  m.declareWar(1, 2, 0);
+  const inf = m.spawn(1, 'infantry', 2, 100);
+  assert.equal(w.submit(1, { kind: 'invade', units: [inf.id], to: 8 }, 'human').ok, true);
+  const u = m.units.get(inf.id)!;
+  const route = [u.next, ...u.path];
+  assert.ok(route.includes(9) && route[route.length - 1] === 8, `by sea: ${route.join(' ')}`);
+  assert.ok(!route.includes(5), 'not over land');
+  // landed with no way home by land: out of supply, unless our warships sit offshore
+  Object.assign(u, { province: 8, next: undefined, path: [], legStart: undefined, legEnd: undefined, goal: undefined });
+  m.occupied.set(8, 1);
+  m.updateSupply(() => 1);
+  assert.equal(u.supplied, false, 'cut off');
+  m.spawn(1, 'destroyers', 9, 100);
+  m.updateSupply(() => 1);
+  assert.equal(u.supplied, true, 'supplied by sea');
+});

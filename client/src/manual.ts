@@ -151,6 +151,7 @@ const CHAPTERS: Chapter[] = [
       <p>Click one of your counters to select it (<kbd>Shift</kbd>-click adds more; click a selected stack again to pick one type). A command card appears with every order and its key:</p>
       <ul>
         <li><kbd>Q</kbd> order, then click a province: troops march or sail there (attacking if at war); fighters patrol, strike wings support a battle or bomb industry. Right-click does the same at once.</li>
+        <li><kbd>I</kbd> (with land units selected) <b>naval invasion</b>, then click an enemy coast: the troops march to the best port or coast of yours, board transports and sail there, even where a way by land exists. <g>Your warships in the zones they cross shield the transports</g>; <g>warships off the beach cover the landing</g> (troops land at 85% strength for two days instead of 60%; marines always land at full strength) and <g>keep the troops ashore supplied</g> for as long as they stay. <r>Unescorted transports caught by enemy warships suffer badly.</r></li>
         <li><kbd>H</kbd> halt after this leg · <kbd>T</kbd> go to the units · <kbd>L</kbd> appoint a general · <kbd>U</kbd> stand down aircraft · <kbd>Tab</kbd> next stack.</li>
       </ul>
       <p>Troops take the quickest sensible route over land, taking ship only for islands or when the sea is much faster; a march halted by a battle carries on after a win.</p>
@@ -281,7 +282,7 @@ const CHAPTERS: Chapter[] = [
         <tr><td><kbd>Ctrl</kbd>-click</td><td>Shrink anything in the top bar to a small tab (click the tab to restore it)</td></tr>
         <tr><td><kbd>Space</kbd></td><td>Pause (single player; also the ${art('pause')} button by the speeds) or vote to pause (shared worlds)</td></tr>
         <tr><td><kbd>M</kbd></td><td>Back to the map (close windows)</td></tr>
-        <tr><td><kbd>Q</kbd> <kbd>H</kbd> <kbd>T</kbd> <kbd>L</kbd> <kbd>U</kbd> <kbd>Tab</kbd></td><td>Orders for selected units</td></tr>
+        <tr><td><kbd>Q</kbd> <kbd>I</kbd> <kbd>H</kbd> <kbd>T</kbd> <kbd>L</kbd> <kbd>U</kbd> <kbd>Tab</kbd></td><td>Orders for selected units (I: invade by sea)</td></tr>
         <tr><td><kbd>I</kbd></td><td>This manual</td></tr>
         <tr><td><kbd>C</kbd> <kbd>G</kbd> <kbd>?</kbd></td><td>Chat, guided tour, all keys</td></tr>
         <tr><td><kbd>Esc</kbd></td><td>Cancel, close windows, clear selection; with nothing open, the main menu</td></tr>

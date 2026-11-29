@@ -1003,6 +1003,16 @@ export class World {
         this.touch(n, false);
         return ok;
       }
+      case 'invade': {
+        const ids = Array.isArray(order.units) ? order.units.slice(0, 200).map(Number) : [];
+        const to = Number(order.to);
+        if (!ids.length || !this.military.provinces.has(to)) return fail('bad_request', 'Choose land units and a coastal province.');
+        const { moved, days } = this.military.invade(n.id, ids, to, this.gameNow());
+        if (!moved) return fail('no_route', 'No way there by sea: the target needs a coast, and you need a coast or port of your own (or an ally\'s) that your troops can reach.');
+        this.pushUnits(n);
+        if (n.controller === 'human') this.event('war', n.id, `${this.defs.get(n.id)!.short}: ${moved} unit${moved > 1 ? 's' : ''} embark for ${this.military.provinces.get(to)?.name ?? 'the enemy coast'}, about ${Math.max(1, Math.round(days))} days away. Warships along the way and off the beach will protect them.`);
+        return { ok: true };
+      }
       case 'move': {
         const ids = Array.isArray(order.units) ? order.units.slice(0, 200).map(Number) : [];
         const to = Number(order.to);

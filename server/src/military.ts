@@ -7,7 +7,7 @@ import type { BuildingState, BuildingType } from '../../shared/buildings.ts';
 import { ROAD, roadKey, type RoadState } from '../../shared/roads.ts';
 import { WINTER_ATTRITION, coldLand, seasonAt, seasonSlow } from '../../shared/seasons.ts';
 import {
-  BEACHHEAD, EQUIP_CAP, EQUIP_PER_BN, GENERAL_BONUS, SUPPLY_HOPS, NO_SUPPLY_LOSS, STRIKERS, NO_SUPPLY_POWER, RIVER_DEFENSE, TERRAIN_DEFENSE, TERRAIN_ATTACK, TERRAIN_ARMOR, ARMOR_UNITS, UNIT_SPECS, bestRoute, distanceKm, domainOf, legDays,
+  BEACHHEAD, BEACHHEAD_COVERED, ESCORT_SHIELD, EQUIP_CAP, EQUIP_PER_BN, GENERAL_BONUS, SUPPLY_HOPS, NO_SUPPLY_LOSS, STRIKERS, NO_SUPPLY_POWER, RIVER_DEFENSE, TERRAIN_DEFENSE, TERRAIN_ATTACK, TERRAIN_ARMOR, ARMOR_UNITS, UNIT_SPECS, bestRoute, distanceKm, domainOf, legDays,
   type Domain, type General, type Mission, type QueueItem, type RouteNode, type UnitType, type UnitView, type War,
 } from '../../shared/military.ts';
 
@@ -189,9 +189,12 @@ export class Military {
         }
       }
       const reach = new Set(dist.keys());
+      // supply by sea: our (or allied) warships in a zone off the coast keep the troops ashore supplied
+      const fleetZones = new Set([...this.units.values()].filter((s) => domainOf(s.type) === 'sea' && (s.nation === nation || this.allied(nation, s.nation))).map((s) => s.province));
       for (const u of units) {
         const at = this.provinces.get(u.province);
-        u.supplied = u.type === 'special_forces' || !seeds.length || at?.kind === 'sea' || reach.has(u.province) || !!at?.adj.some((q) => reach.has(q));
+        u.supplied = u.type === 'special_forces' || !seeds.length || at?.kind === 'sea' || reach.has(u.province) || !!at?.adj.some((q) => reach.has(q))
+          || !!at?.adj.some((q) => fleetZones.has(q));
         if (!u.supplied) u.strength = Math.max(10, u.strength - NO_SUPPLY_LOSS);
       }
     }
@@ -356,6 +359,43 @@ export class Military {
         this.startLeg(u, now);
         days = Math.max(days, route.days);
       }
+    }
+    return { moved, days };
+  }
+
+  /**
+   * A naval invasion: land units march to a port or coast of ours (or an ally's), board transports and sail to
+   * the target, even where a way by land exists. Each picks the embarkation that gets it there soonest.
+   */
+  invade(nation: number, ids: number[], to: number, now: number) {
+    const target = this.provinces.get(to);
+    if (!target || target.kind !== 'land' || !target.adj.some((q) => this.provinces.get(q)?.kind === 'sea')) return { moved: 0, days: 0 };
+    const friendly = (p: number) => { const c = this.controller(p); return c === nation || (c !== undefined && this.allied(nation, c)); };
+    const coasts = [...this.provinces.values()].filter((p) => p.kind === 'land' && friendly(p.id) && p.adj.some((q) => this.provinces.get(q)?.kind === 'sea'));
+    let moved = 0, days = 0;
+    for (const id of ids) {
+      const u = this.units.get(id);
+      if (!u || u.nation !== nation || domainOf(u.type) !== 'land') continue;
+      const start = u.next ?? u.province;
+      const here = this.label(start);
+      // a few likely embarkations: near us and near the target (ports first)
+      const picks = coasts.map((c) => ({ c, score: distanceKm(here, c.label) * 1.5 + distanceKm(c.label, target.label) - (this.built(c.id, 'port') ? 400 : 0) }))
+        .sort((a, b) => a.score - b.score).slice(0, 5);
+      let best: { path: number[]; days: number } | null = null;
+      for (const { c } of picks) {
+        const overland = c.id === start ? { path: [] as number[], days: 0 } : bestRoute(this.provinces, start, c.id, u.type, (p) => this.provinces.get(p)?.kind === 'land' && this.canEnter(nation, p, 'land'));
+        if (!overland) continue;
+        const bySea = bestRoute(this.provinces, c.id, to, u.type, (p) => p === to || this.provinces.get(p)?.kind === 'sea');
+        if (!bySea) continue;
+        const total = overland.days + bySea.days;
+        if (!best || total < best.days) best = { path: [...overland.path, ...bySea.path], days: total };
+      }
+      if (!best || !best.path.length) continue;
+      moved++;
+      u.path = best.path;
+      u.goal = to;
+      if (u.next) days = Math.max(days, best.days + Math.max(0, (u.legEnd! - now) / DAY));
+      else { u.fighting = false; this.startLeg(u, now); days = Math.max(days, best.days); }
     }
     return { moved, days };
   }
@@ -527,7 +567,9 @@ export class Military {
       if (zone === undefined) continue;
       const hunters = ships.filter((s) => s.province === zone && this.atWar(s.nation, u.nation)).length;
       if (hunters) {
-        u.strength -= TRANSPORT_LOSS * Math.min(2, hunters);
+        // our own warships in the zone screen the transports
+        const escorts = ships.filter((s) => s.province === zone && (s.nation === u.nation || this.allied(u.nation, s.nation)) && s.type !== 'submarines').length;
+        u.strength -= TRANSPORT_LOSS * Math.min(2, hunters) * (hunters / (hunters + escorts * ESCORT_SHIELD));
         this.battles.add(zone);
         if (u.strength < DESTROYED_AT) { this.units.delete(u.id); events.push({ kind: 'destroyed', province: zone, nation: u.nation }); }
       }
@@ -598,7 +640,7 @@ export class Military {
         sum + (u.strength / 100) * UNIT_SPECS[u.type][role] * (role === 'defense' ? terrain : 1) * ground(u, role) * supply.get(u.nation)! * tech(u, role)
           * (u.supplied === false ? NO_SUPPLY_POWER : 1)
           // storming ashore: only marines fight at full strength in their first two days on the beach
-          * (role === 'attack' && u.landedAt !== undefined && this.now - u.landedAt < 2 * DAY && u.type !== 'marines' ? BEACHHEAD : 1), 0) * command(units)
+          * (role === 'attack' && u.landedAt !== undefined && this.now - u.landedAt < 2 * DAY && u.type !== 'marines' ? (naval.a > 0 ? BEACHHEAD_COVERED : BEACHHEAD) : 1), 0) * command(units)
         * (0.9 + 0.2 * this.rand());
       const pa = Math.max(0.01, power(attackers, 'attack') + bonus('a'));
       const pd = Math.max(0.01, power(defenders, 'defense') + bonus('d'));
