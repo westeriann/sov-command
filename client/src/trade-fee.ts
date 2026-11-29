@@ -1,4 +1,4 @@
-// The caravan fee between two nations, as the server works it out (shared/trade-route.ts),
+// The freight and caravan fee between two nations, as the server works it out (shared/trade-route.ts),
 // so the trade menu can show the price with it before you offer a deal.
 import { tradeRoute, type TradeRoute } from '../../shared/trade-route';
 import type { Game } from './game';

@@ -33,7 +33,7 @@ import { GOV_LIBERTY, PROPAGANDA_COST, type Faction, type Ideology, type Propaga
 import { specialtyBonus, specialtyOf, SPECIALTIES, type Specialty, type SpecialtyBonus } from '../../shared/specialties.ts';
 import { BUILDINGS, BUILDING_TYPES, MIN_RESOURCE, buildGoods, buildingOutput, FACTORY_GROWTH, MAX_CONSTRUCTION, MAX_FACTORIES, POWER_FUEL, POWER_SHARE, REPAIR_COST_SHARE, REPAIR_TIME_SHARE, type BuildingType } from '../../shared/buildings.ts';
 import { ASAT_COST, GENERAL_COST, MISSILE_COST, MISSILE_DAMAGE, MISSILE_RANGE, SATELLITE_COST, UNITS_PER_GENERAL, UNIT_TECH, WARHEAD_COST, distanceKm } from '../../shared/military.ts';
-import { tradeRoute, type TradeRoute } from '../../shared/trade-route.ts';
+import { routeValue, tradeRoute, type TradeRoute } from '../../shared/trade-route.ts';
 import { MISSILE_SHIELD_KM, canalSite } from '../../shared/buildings.ts';
 import { ROAD, roadCost, roadDays } from '../../shared/roads.ts';
 import { buildSpeed, devLean, development, cityHubs, MILITARY_WORKS, nationDevelopment, popGrowthSpeed, recruitSpeed } from '../../shared/development.ts';
@@ -1826,7 +1826,8 @@ export class World {
         control: Math.max(0, this.military.controlShare(n.id, this.ownedPop.get(n.id) ?? 0) - this.unrestLoss(n.id)),
         atWar: this.military.enemiesOf(n.id).length > 0,
         blockade: Math.min(0.9, this.military.blockade(n.id) + this.embargoPressure(n.id)),
-        tradeDeals: this.diplomacy.partners('trade', n.id).length - this.lanes.filter((l) => l.raided && (l.a === n.id || l.b === n.id)).length,
+        // each agreement is worth more the nearer the partner (by the way goods actually travel); a blockaded one is worth nothing
+        tradeDeals: this.diplomacy.partners('trade', n.id).reduce((sum, x) => sum + (this.routeBlocked(n.id, x) ? 0 : routeValue(this.routeBetween(n.id, x)?.km ?? 20_000)), 0),
         bonusGrowth: this.effects(n.id).growth + this.eventGrowth(n),
         popGrowthMul: popGrowthSpeed(this.avgDevelopment(n.id)),
         factoryGrowth: Math.min(MAX_FACTORIES, this.factories.get(n.id) ?? 0) * FACTORY_GROWTH,
@@ -2106,7 +2107,26 @@ export class World {
   }
   private routeCache = new Map<string, TradeRoute | null>();
 
-  /** What a caravan journey adds to the price of goods between two nations (0 by sea or over their own land). */
+  /** Warships of a nation at war with either trader sit somewhere on the route: the goods cannot get through. */
+  routeBlocked(a: number, b: number) {
+    const r = this.routeBetween(a, b);
+    if (!r) return true;
+    if (this.fleetsDay !== this.market.day) {
+      this.fleetsDay = this.market.day;
+      this.fleets = new Map();
+      for (const u of this.military.units.values()) {
+        if (UNIT_SPECS[u.type].domain !== 'sea') continue;
+        if (!this.fleets.has(u.province)) this.fleets.set(u.province, new Set());
+        this.fleets.get(u.province)!.add(u.nation);
+      }
+    }
+    const m = this.military;
+    return r.path.some((z) => [...(this.fleets.get(z) ?? [])].some((x) => m.atWar(x, a) || m.atWar(x, b)));
+  }
+  private fleets = new Map<number, Set<number>>();
+  private fleetsDay = -1;
+
+  /** What the journey adds to the price of goods between two nations: freight by sea, and caravans over foreign land. */
   routeFee(a: number, b: number) { return this.routeBetween(a, b)?.fee ?? 0; }
 
   /** The sea zone off a nation's main port (nearest its capital), if it has a coast. */
@@ -3504,6 +3524,7 @@ export class World {
     if (d.contracts.length < before) this.warDirty = true;
     for (const c of d.contracts) {
       const s = this.nations.get(c.seller)!, b = this.nations.get(c.buyer)!;
+      if (this.routeBlocked(c.seller, c.buyer)) continue; // enemy warships on the way: nothing gets through today
       const q = Math.min(c.amount / 365, s.econ.stock[c.good]);
       const fee = c.fee ?? 0; // the buyer also pays the caravans, where the goods go overland
       const pay = Math.min(q * c.price, Math.max(0, b.econ.treasury + b.econ.gdp * 0.6) / (1 + fee));
@@ -3642,10 +3663,10 @@ export class World {
       // one shipment, at today's world price
       const seller = deal.sell ? from : to, buyer = deal.sell ? to : from;
       const q = Math.min(deal.amount, seller.econ.stock[deal.good]), pay = q * this.market.prices[deal.good];
-      const fee = this.routeFee(seller.id, buyer.id); // caravans over foreign land: the buyer pays the carriers
+      const fee = this.routeFee(seller.id, buyer.id); // freight by sea and caravans over foreign land: the buyer pays the carriers
       seller.econ.stock[deal.good] -= q; buyer.econ.stock[deal.good] += q;
       buyer.econ.treasury -= pay * (1 + fee); seller.econ.treasury += pay;
-      this.event('diplomacy', from.id, `The ${this.defs.get(seller.id)!.name} sells the ${this.defs.get(buyer.id)!.name} ${Math.round(q).toLocaleString('en-US')} ${COMMODITY_INFO[deal.good].unit} of ${COMMODITY_INFO[deal.good].name.toLowerCase()} for $${pay.toFixed(1)}bn${fee ? `, plus $${(pay * fee).toFixed(2)}bn for the caravans` : ''}.`);
+      this.event('diplomacy', from.id, `The ${this.defs.get(seller.id)!.name} sells the ${this.defs.get(buyer.id)!.name} ${Math.round(q).toLocaleString('en-US')} ${COMMODITY_INFO[deal.good].unit} of ${COMMODITY_INFO[deal.good].name.toLowerCase()} for $${pay.toFixed(1)}bn${fee ? `, plus $${(pay * fee).toFixed(2)}bn for freight${this.routeBetween(seller.id, buyer.id)?.caravan.length ? ' and caravans' : ''}` : ''}.`);
       this.touch(seller, false); this.touch(buyer, false);
     } else if (deal.kind === 'contract') {
       const seller = deal.sell ? from.id : to.id, buyer = deal.sell ? to.id : from.id;

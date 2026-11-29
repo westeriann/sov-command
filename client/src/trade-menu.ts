@@ -100,10 +100,17 @@ export class TradeMenu {
     const via = (id: number) => {
       const r = routeBetween(this.game, this.pol, me, id);
       if (!r) return '<span class="tm-fee muted" title="No way to get goods there now">no route</span>';
-      const sea = r.path.some((q) => this.pol.provinces.get(q)?.kind === 'sea');
-      if (!r.fee) return `<span class="tm-fee muted" data-tip="${attr(tip(sea ? 'By sea' : 'Overland', r.canals.length ? `Through ${r.canals.length} canal${r.canals.length > 1 ? 's' : ''}` : sea ? 'No caravans needed' : 'Over your own land and theirs', ['No fee', 'good']))}">${sea ? 'by sea' : 'overland'}</span>`;
+      const sea = r.seaKm > 0;
+      const way = r.caravan.length ? 'caravan' : sea ? 'by sea' : 'overland';
       const extra = this.amount * this.price() * r.fee;
-      return `<span class="tm-fee" data-tip="${attr(tip(`Caravan fee +${(r.fee * 100).toFixed(1)}%`, `${r.caravan.length} foreign province${r.caravan.length > 1 ? 's' : ''} crossed by caravan${sea ? ', the rest by sea' : ''}`, [`The buyer pays $${extra.toFixed(2)}bn more on this amount${this.sell ? ' (they pay it)' : ' (you pay it)'}`, this.sell ? 'good' : 'bad'], 'A canal in one of those provinces would let ships through instead'))}">caravan +${(r.fee * 100).toFixed(1)}%</span>`;
+      const lines: [string, 'good' | 'bad'][] = [];
+      if (r.freight) lines.push([`Freight +${(r.freight * 100).toFixed(1)}% (${r.seaKm.toLocaleString('en-US')} km by sea)`, 'bad']);
+      if (r.caravanFee) lines.push([`Caravans +${(r.caravanFee * 100).toFixed(1)}% (${r.caravan.length} foreign province${r.caravan.length > 1 ? 's' : ''})`, 'bad']);
+      if (!r.fee) lines.push(['No freight: over our own land and theirs', 'good']);
+      const t2 = tip(`${r.km.toLocaleString('en-US')} km ${way}${r.canals.length ? `, through ${r.canals.length} canal${r.canals.length > 1 ? 's' : ''}` : ''}`, ...lines,
+        r.fee ? [`The buyer pays $${extra.toFixed(2)}bn more on this amount${this.sell ? ' (they do)' : ' (you do)'}`, this.sell ? 'good' : 'bad'] : 'Nothing extra to pay',
+        r.caravan.length ? 'A canal in one of those provinces would let ships through instead' : 'Enemy warships anywhere on the route stop supply contracts');
+      return `<span class="tm-fee${r.fee ? '' : ' muted'}" data-tip="${attr(t2)}">${way} · ${Math.round(r.km / 100) / 10}k km${r.fee ? ` · +${(r.fee * 100).toFixed(1)}%` : ''}</span>`;
     };
     const row = (id: number) => `<li><span>${esc(this.pol.nations.get(id)!.name)} ${via(id)}</span>
       <button type="button" class="claim" data-tm="once" data-n="${id}" ${this.sent.has(`once:${id}`) ? 'disabled' : ''}>${this.sent.has(`once:${id}`) ? 'Offered' : 'Once'}</button>
@@ -118,7 +125,7 @@ export class TradeMenu {
         ${partners.length ? `<span class="label">TRADE PARTNERS</span><ul>${partners.map((n) => row(n.id)).join('')}</ul>` : ''}
         <span class="label">${partners.length ? 'OTHER NATIONS' : 'NATIONS'} · largest economies</span><ul>${others.map((n) => row(n.id)).join('')}</ul>
       </div>
-      <p class="hint">Once: one shipment now, at the world price. Contract: the same amount every year, delivered daily at today's price. Goods go by sea where they can; over foreign land they go by caravan, and the buyer pays a fee on top (1.5% a province) unless a canal lets ships through. They answer by what they need and what they think of you.</p>`;
+      <p class="hint">Once: one shipment now, at the world price. Contract: the same amount every year, delivered daily at today's price. Goods go the cheapest way: the buyer pays freight by distance at sea (0.3% per 1,000 km) and, over foreign land, caravans (1.5% a province) unless a canal lets ships through. Enemy warships on the route stop supply contracts. They answer by what they need and what they think of you.</p>`;
     this.updateValue();
   }
 }

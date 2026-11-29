@@ -104,10 +104,12 @@ test('trade routes: by sea where they can, by caravan over foreign land for a fe
   const world = { get: (id: number) => P.get(id), start: (n: number) => (n === 1 ? 10 : 11), canal: (id: number) => canals.has(id), closed: () => false };
   const r = tradeRoute(world, 1, 2)!;
   assert.deepEqual(r.caravan, [2, 3], 'the land between goes by caravan');
-  assert.ok(Math.abs(r.fee - 2 * CARAVAN_FEE) < 1e-9);
+  assert.ok(Math.abs(r.caravanFee - 2 * CARAVAN_FEE) < 1e-9);
+  assert.ok(r.freight > 0 && r.freight < 0.01, 'a little freight for the short sea legs');
+  assert.ok(Math.abs(r.fee - r.caravanFee - r.freight) < 1e-9);
   canals.add(2); canals.add(3);
   const c = tradeRoute(world, 1, 2)!;
-  assert.equal(c.fee, 0, 'canals let ships through');
+  assert.equal(c.caravanFee, 0, 'canals let ships through');
   assert.deepEqual(c.canals, [2, 3]);
   assert.equal(tradeRoute({ ...world, canal: () => false, closed: (o: number) => o === 3 }, 1, 2), null, 'land of a nation at war is closed');
 });

@@ -4,8 +4,12 @@
 // nations' own land costs nothing extra (their own roads and railways); anyone
 // else's land is crossed by caravan, for a fee on the goods' value, unless a canal
 // there lets ships through. Land of a nation at war with either trader is closed.
-// The server charges the fee on every sale and supply contract; the client works
-// out the same route to show the fee before you trade and to draw the route.
+// Distance counts: the cheapest way is worked out in kilometres (land is slower
+// than sea, caravans slower still), freight costs more the farther the ships
+// sail, and trade agreements are worth more between near partners. So a canal
+// through a narrow neck of land, or a caravan across it, can beat a voyage
+// round a continent. The server charges the fee on every sale and supply
+// contract; the client works out the same route to show it before you trade.
 
 export interface RouteProvince { id: number; kind: 'land' | 'sea'; adj: number[]; owner?: number; label: [number, number] }
 
@@ -13,6 +17,19 @@ export interface RouteProvince { id: number; kind: 'land' | 'sea'; adj: number[]
 export const CARAVAN_FEE = 0.015;
 /** The most a caravan journey can add. */
 export const MAX_CARAVAN_FEE = 0.12;
+/** Freight by sea: a share of the goods' value per 1,000 km sailed, and the most it can come to. */
+export const FREIGHT_PER_1000KM = 0.003;
+export const MAX_FREIGHT = 0.06;
+
+/** How much a trade agreement is worth by the length of its route: 1.3 between near neighbours, down to 0.5 half a world apart. */
+export const routeValue = (km: number) => Math.max(0.5, Math.min(1.3, 1.4 - km / 20_000));
+
+const R_KM = 6371;
+/** Great-circle distance between two [lon, lat] points, km. */
+export function km(a: [number, number], b: [number, number]) {
+  const d = Math.PI / 180, x = Math.sin(((b[1] - a[1]) * d) / 2) ** 2 + Math.cos(a[1] * d) * Math.cos(b[1] * d) * Math.sin(((b[0] - a[0]) * d) / 2) ** 2;
+  return 2 * R_KM * Math.asin(Math.min(1, Math.sqrt(x)));
+}
 
 export interface TradeRoute {
   /** Province ids from the seller's port (or capital) to the buyer's. */
@@ -21,8 +38,15 @@ export interface TradeRoute {
   caravan: number[];
   /** Foreign land crossed by canal. */
   canals: number[];
-  /** The fee, as a share of the goods' value. */
+  /** The whole fee (caravans and freight), as a share of the goods' value. */
   fee: number;
+  /** The caravans' part of it. */
+  caravanFee: number;
+  /** Freight by sea, as a share. */
+  freight: number;
+  /** Length of the route, and of its sea part, km. */
+  km: number;
+  seaKm: number;
 }
 
 export interface RouteWorld {
@@ -35,7 +59,8 @@ export interface RouteWorld {
   closed(owner: number): boolean;
 }
 
-const COST_SEA = 1, COST_OWN = 1, COST_CANAL = 1.2, COST_CARAVAN = 3.5;
+// cost per km by way of travel: ships are cheapest; the traders' own railways next; caravans dearest
+const COST_SEA = 1, COST_OWN = 1.6, COST_CANAL = 1.1, COST_CARAVAN = 3;
 
 /** The cheapest way between two nations (Dijkstra over provinces and sea zones), or null if there is none. */
 export function tradeRoute(w: RouteWorld, a: number, b: number): TradeRoute | null {
@@ -79,7 +104,7 @@ export function tradeRoute(w: RouteWorld, a: number, b: number): TradeRoute | nu
       else if (n.owner === a || n.owner === b) step = COST_OWN;
       else if (n.owner !== undefined && w.closed(n.owner)) continue;
       else step = w.canal(q) ? COST_CANAL : COST_CARAVAN;
-      const nc = c + step;
+      const nc = c + step * Math.max(50, km(p.label, n.label));
       if (nc < (cost.get(q) ?? Infinity)) { cost.set(q, nc); prev.set(q, id); push(nc, q); }
     }
   }
@@ -88,10 +113,19 @@ export function tradeRoute(w: RouteWorld, a: number, b: number): TradeRoute | nu
   for (let id: number | undefined = to; id !== undefined; id = prev.get(id)) { path.push(id); if (id === from) break; }
   path.reverse();
   const caravan: number[] = [], canals: number[] = [];
-  for (const id of path) {
-    const p = w.get(id);
-    if (!p || p.kind !== 'land' || p.owner === a || p.owner === b) continue;
-    (w.canal(id) ? canals : caravan).push(id);
+  let total = 0, sea = 0;
+  for (let i = 0; i < path.length; i++) {
+    const p = w.get(path[i]);
+    if (!p) continue;
+    if (i > 0) {
+      const q = w.get(path[i - 1])!, d = km(q.label, p.label);
+      total += d;
+      if (p.kind === 'sea' || q.kind === 'sea' || w.canal(p.id)) sea += d;
+    }
+    if (p.kind !== 'land' || p.owner === a || p.owner === b) continue;
+    (w.canal(path[i]) ? canals : caravan).push(path[i]);
   }
-  return { path, caravan, canals, fee: Math.min(MAX_CARAVAN_FEE, caravan.length * CARAVAN_FEE) };
+  const caravanFee = Math.min(MAX_CARAVAN_FEE, caravan.length * CARAVAN_FEE);
+  const freight = Math.min(MAX_FREIGHT, (sea / 1000) * FREIGHT_PER_1000KM);
+  return { path, caravan, canals, caravanFee, freight, fee: caravanFee + freight, km: Math.round(total), seaKm: Math.round(sea) };
 }
