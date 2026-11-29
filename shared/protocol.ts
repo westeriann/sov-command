@@ -1,3 +1,4 @@
+import type { CrisisKind, MegaId, VictoryKind } from './endgame';
 import type { RoadState } from './roads';
 // Messages between browser and world server, shared by both sides.
 //
@@ -111,6 +112,9 @@ export interface NationPrivate extends NationPublic {
   election?: number; // game day of the next election
   campaigned?: boolean; // a campaign push is under way
   spy?: { nets: Record<number, number>; building: number[]; counter: number; foreign: number }; // our networks abroad; counter-intelligence level; how much foreign networks hold here (0..100)
+  /** The megaproject under way (days of work done) and those finished. */
+  mega?: { id: MegaId; days: number };
+  megaDone?: MegaId[];
   warScores?: Record<number, number>; // war score against each enemy (-100..100)
   reparations?: { to: number; share: number; until: number }[]; // what we pay (to: payee) or receive (share < 0)
   demil?: { by: number; until: number; provinces: number[] };
@@ -188,6 +192,16 @@ export interface SeasonInfo {
   winner?: number; // the nation that won the match by domination
   dominance?: number; // game days the leader has held 40% of world power
   day?: number; // the match's game day
+  /** How the match was won. */
+  winKind?: VictoryKind;
+  /** Who is on the economic and diplomatic roads to victory, and for how many days. */
+  paths?: { economic?: { nation: number; days: number }; diplomatic?: { nation: number; days: number } };
+  /** The nation with the most world power now. */
+  leader?: number;
+  /** A world crisis under way: nations that have helped, and how many it takes to end it early. */
+  crisis?: { kind: CrisisKind; until: number; aid: number; needed: number };
+  /** Megaprojects finished, and under way (share done), by nation. */
+  wonders?: Record<number, { done: MegaId[]; building?: { id: MegaId; share: number } }>;
 }
 
 export interface Me {
@@ -206,6 +220,7 @@ export type Order =
   | { kind: 'recruit'; unit: UnitType }
   | { kind: 'move'; units: number[]; to: number }
   | { kind: 'invade'; units: number[]; to: number } // by sea, even where a way by land exists
+  | { kind: 'megaproject'; id: MegaId | null } // start one, or (null) abandon the one under way
   | { kind: 'halt'; units: number[] }
   | { kind: 'mission'; units: number[]; mission: Mission | null }
   | { kind: 'war'; target: number; goal?: WarGoal }

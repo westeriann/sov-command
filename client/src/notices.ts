@@ -3,6 +3,7 @@
 // urgent news (war on you, losses, strikes, revolts) in red and its own alarm;
 // and small alert icons in the command bar for standing problems that need
 // attention (at war, nothing being researched, blackouts, debt...).
+import { CRISES } from '../../shared/endgame';
 import type { WorldEvent } from '../../shared/protocol';
 import type { Game } from './game';
 import type { Political } from './political';
@@ -200,6 +201,8 @@ export class Notices {
     if (e && e.treasury < 0) out.push({ id: 'debt', icon: 'debt', level: 'warn', open: 'economy', tip: tip(`In debt: $${Math.abs(e.treasury).toFixed(1)}bn`, ['Interest drains the budget', 'bad'], 'Raise taxes or cut spending (Economy)') });
     if (e && e.stability < 30) out.push({ id: 'unrest', icon: 'unrest', level: 'bad', open: 'politics', tip: tip(`Stability ${Math.round(e.stability)}`, ['Below 25: coups and revolutions become possible', 'bad'], 'Welfare spending, propaganda at home or a better-suited government help') });
     if (e && e.shortage > 0.05) out.push({ id: 'shortage', icon: 'shortage', level: 'warn', open: 'economy', tip: tip('Shortage of goods', [`${Math.round(e.shortage * 100)}% of needs unmet`, 'bad'], 'Trade deals and imports help (Economy)') });
+    const crisis = this.game.season?.crisis;
+    if (crisis) out.push({ id: 'crisis', icon: 'unrest', level: 'bad', open: 'rankings', tip: tip(`World crisis: ${CRISES[crisis.kind].name}`, CRISES[crisis.kind].text, ['Growth and stability suffer everywhere', 'bad'], `${crisis.aid} of ${crisis.needed} nations are helping to end it early`, 'Click: Rankings') });
     const cut = this.game.units.filter((u) => u.nation === mine.id && u.supplied === false).length;
     if (cut) out.push({ id: 'supply', icon: 'supply', level: 'bad', open: 'army', tip: tip(`${cut} unit${cut > 1 ? 's' : ''} out of supply`, ['Weaker in battle and losing strength each day', 'bad'], 'Reconnect them to your territory or a port') });
     const broken = Object.entries(this.game.war.buildings).filter(([p]) => this.pol.provinces.get(Number(p))?.nation === mine.id)

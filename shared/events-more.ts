@@ -445,6 +445,47 @@ export const MORE_EVENTS: Record<string, DataEvent> = {
       { text: 'Send them back', fx: { neighbours: 3, pillars: { public: -3 } } },
     ],
   },
+  // ---- world crises (raised for every nation when one strikes; the first answer counts toward ending it) ----
+  crisis_pandemic: {
+    title: 'Global pandemic', text: 'A new disease is sweeping the world. The international response needs money, doctors and vaccines from every nation.', when: ['chain'],
+    options: [
+      { text: 'Fund the world response', fx: { treasury: -0.005, neighbours: 5, pillars: { public: 4 } }, note: 'counts toward ending the crisis early; we feel it less' },
+      { text: 'Look after our own people', fx: { treasury: -0.003, mod: { days: 240, growth: 0.005 }, pillars: { public: 3 } } },
+      { text: 'Carry on as normal', fx: { pillars: { business: 4, public: -6 }, pop: -0.002 } },
+    ],
+  },
+  crisis_financial_crash: {
+    title: 'World financial crash', text: 'Markets have collapsed everywhere. The great economies are being asked to pool money to restart credit.', when: ['chain'],
+    options: [
+      { text: 'Join the world rescue fund', fx: { treasury: -0.008, neighbours: 5, pillars: { business: 5 } }, note: 'counts toward ending the crisis early; we feel it less' },
+      { text: 'Bail out our own banks', fx: { treasury: -0.006, mod: { days: 300, growth: 0.008 }, pillars: { business: 4, public: -3 } } },
+      { text: 'Let the market clear', fx: { pillars: { business: -8, public: -4 } } },
+    ],
+  },
+  crisis_climate_shock: {
+    title: 'Climate shock', text: 'Heatwaves, floods and failed harvests across the world. Poorer nations beg for help.', when: ['chain'],
+    options: [
+      { text: 'Fund the world relief effort', fx: { treasury: -0.005, neighbours: 6, pillars: { public: 4 } }, note: 'counts toward ending the crisis early; we feel it less' },
+      { text: 'Protect our own harvests', fx: { treasury: -0.003, mod: { days: 365, stability: 2 } } },
+      { text: 'Every nation for itself', fx: { neighbours: -4, pillars: { military: 3 } } },
+    ],
+  },
+  crisis_solar_storm: {
+    title: 'Great solar storm', text: 'Satellites and power grids are burned out around the world. Engineers everywhere are needed to rebuild.', when: ['chain'],
+    options: [
+      { text: 'Send our engineers abroad', fx: { treasury: -0.003, neighbours: 5, pillars: { public: 2 } }, note: 'counts toward ending the crisis early; we feel it less' },
+      { text: 'Rebuild our own grid first', fx: { treasury: -0.004, mod: { days: 120, growth: 0.01 } } },
+      { text: 'Make do', fx: { stability: -3, pillars: { business: -4 } } },
+    ],
+  },
+  crisis_volcanic_winter: {
+    title: 'Volcanic winter', text: 'A supervolcano has darkened the skies. Summers have failed; the world needs grain.', when: ['chain'],
+    options: [
+      { text: 'Share our grain with the world', fx: { treasury: -0.005, neighbours: 6, pillars: { public: -2 } }, note: 'counts toward ending the crisis early; we feel it less' },
+      { text: 'Hoard for our own people', fx: { treasury: -0.002, mod: { days: 400, stability: 2 }, neighbours: -3, pillars: { public: 4 } } },
+      { text: 'Ration and endure', fx: { stability: -3, pillars: { public: -5 } } },
+    ],
+  },
   world_fair: {
     title: 'The world fair', text: 'Our capital has been chosen to host the world fair. How grand should it be?', when: ['stable'], weight: 0.5,
     options: [

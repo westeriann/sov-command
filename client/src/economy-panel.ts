@@ -1,4 +1,6 @@
 import { BUILDINGS } from '../../shared/buildings';
+import { MEGAPROJECTS, MEGA_IDS, type MegaId } from '../../shared/endgame';
+import { TECH_BY_ID } from '../../shared/research';
 import { ProvinceList } from './province-list';
 import { UNIT_SPECS } from '../../shared/military';
 // The Economy window: your national accounts, budget, goods and the world market.
@@ -20,6 +22,8 @@ export interface EconomyActions {
   buildAt(province: number): void;
   /** Close the window and fly in close over a province (a project's site). */
   showProvince(province: number): void;
+  /** Start a megaproject, or (null) abandon the one under way. */
+  megaproject(id: MegaId | null): void;
 }
 
 const BUDGET_NAMES: Record<keyof Budget, [string, string]> = {
@@ -96,6 +100,13 @@ export class EconomyPanel {
         else if (bf === 'even' && this.draft) this.draft = normalizeBudget({ [this.lastKey]: this.draft[this.lastKey] }, this.draft);
         else if (bf === 'undo') this.draft = null;
         this.showDraft(econ);
+        return;
+      }
+      const mega = t.closest<HTMLElement>('[data-mega]');
+      if (mega) {
+        const id = mega.dataset.mega === 'abandon' ? null : (mega.dataset.mega as MegaId);
+        if (id === null && mega.dataset.confirm !== '1') { mega.dataset.confirm = '1'; mega.textContent = 'Abandon? Click again'; return; }
+        this.actions.megaproject(id);
         return;
       }
       const site = t.closest<HTMLElement>('[data-site]');
@@ -242,6 +253,7 @@ export class EconomyPanel {
       `<tr${site !== undefined ? ` class="go-row" data-site="${site}" title="Click to go there"` : ''}><th scope="row">${what}</th><td>${where}</td><td>${bar(f)} ${Math.round(f * 100)}%</td><td class="muted">${rest}</td></tr>`;
     const rally = this.game.mine!.mil?.rally ?? this.pol.nations.get(me)?.capital;
     return `<section class="energy">
+      ${this.megaHtml()}
       <span class="label">CONSTRUCTION · ${builds.length}</span>
       ${builds.length ? `<div class="table-wrap"><table class="league projects"><tbody>${builds.map(({ p, b }) => row(esc(BUILDINGS[b.type].name), esc(p.name), b.progress, left(BUILDINGS[b.type].days * (1 - b.progress)), p.id)).join('')}</tbody></table></div>`
         : '<p class="hint">Nothing under construction. Right-click one of your provinces and choose "Build here…".</p>'}
@@ -252,6 +264,26 @@ export class EconomyPanel {
       ${queue.length ? `<div class="table-wrap"><table class="league projects"><tbody>${queue.map((q, i) => row(esc(UNIT_SPECS[q.type].name), i === 0 ? 'in training' : `waiting (#${i + 1})`, q.progress, i === 0 ? left(UNIT_SPECS[q.type].days * (1 - q.progress)) : '', rally ?? undefined)).join('')}</tbody></table></div>`
         : '<p class="hint">No forces in training. Recruit in Ground forces, Naval operations or Air command.</p>'}
     </section>`;
+  }
+
+  /** Megaprojects: the great works of the last eras of research. */
+  private megaHtml() {
+    const mine = this.game.mine!;
+    const done = new Set(mine.megaDone ?? []), have = new Set(mine.research?.done ?? []);
+    const bar = (f: number) => `<span class="dev-bar"><i style="width:${Math.round(f * 100)}%"></i></span>`;
+    const rows = MEGA_IDS.map((id) => {
+      const m = MEGAPROJECTS[id];
+      const t = tip(m.name, m.text, [m.gives, 'good'], [`$${m.cost}bn over ${Math.round(m.days / 365 * 10) / 10} years ($${(m.cost / m.days * 365).toFixed(0)}bn a year)`, 'bad'], `Needs ${TECH_BY_ID.get(m.needs)?.name ?? m.needs}`, 'Construction bonuses speed it up; it stops while the treasury is deep in debt');
+      let status: string;
+      if (done.has(id)) status = '<span class="up">built</span>';
+      else if (mine.mega?.id === id) status = `${bar(mine.mega.days / m.days)} ${Math.round((mine.mega.days / m.days) * 100)}% · <button type="button" class="link" data-mega="abandon">Abandon</button>`;
+      else if (!have.has(m.needs)) status = `<span class="muted">needs ${esc(TECH_BY_ID.get(m.needs)?.name ?? m.needs)}</span>`;
+      else status = `<button type="button" class="claim" data-mega="${id}" ${mine.mega ? 'disabled title="One at a time"' : ''}>Begin · $${m.cost}bn</button>`;
+      return `<tr${id === 'starship' ? ' class="mine-row"' : ''} data-tip="${attr(t)}"><th scope="row">${esc(m.name)}</th><td class="muted">${esc(m.gives)}</td><td>${status}</td></tr>`;
+    }).join('');
+    return `<span class="label">MEGAPROJECTS · ${done.size} OF ${MEGA_IDS.length} BUILT</span>
+      <div class="table-wrap"><table class="league mega-table"><tbody>${rows}</tbody></table></div>
+      <p class="hint">Great works of the last eras of research, one at a time, paid for day by day. The starship wins the match.</p>`;
   }
 
   /** Every building you own, and what is under construction. */

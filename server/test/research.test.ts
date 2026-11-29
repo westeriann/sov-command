@@ -204,3 +204,30 @@ test('a Dash world researches at half the cost; a world keeps the mode it was ma
   assert.equal(setup().settings.mode, 'marathon');
   assert.equal(setup().techCost(1), TIER_COST[1]);
 });
+
+test('endgame: megaprojects are built day by day; the starship wins the match; a world crisis ends early when enough help', async () => {
+  const { MEGAPROJECTS, CRISIS_FROM_DAY } = await import('../../shared/endgame.ts');
+  const w = setup();
+  const n = w.nations.get(1)!;
+  const any = w as unknown as { megaDay(n: unknown, d: number): void; crisisDay(d: number): void; rand: () => number; resolveEvent(n: unknown, i: number): void; market: { day: number } };
+  assert.equal(w.submit(1, { kind: 'megaproject', id: 'starship' }, 'human').ok, false, 'needs its technology');
+  n.tech.done.push('o_spacefaring');
+  n.econ.treasury = 5000;
+  assert.equal(w.submit(1, { kind: 'megaproject', id: 'starship' }, 'human').ok, true);
+  const t0 = n.econ.treasury;
+  any.megaDay(n, 1);
+  assert.ok(n.econ.treasury < t0 && n.mega!.days > 0, 'paid for and under way');
+  n.mega!.days = MEGAPROJECTS.starship.days;
+  any.megaDay(n, 2);
+  assert.ok(n.megaDone?.includes('starship'));
+  assert.equal(w.season.winner, 1);
+  assert.equal(w.season.winKind, 'scientific');
+  // a crisis: everyone is asked; enough help ends it early
+  any.rand = () => 0;
+  any.market.day = CRISIS_FROM_DAY + 1;
+  any.crisisDay(any.market.day);
+  assert.ok(w.season.crisis && !w.season.crisis.over, 'a crisis strikes');
+  for (const x of w.nations.values()) { if (x.event?.key.startsWith('crisis_')) any.resolveEvent(x, 0); else if (!w.season.crisis!.aid.includes(x.id)) w.season.crisis!.aid.push(x.id); }
+  any.crisisDay(any.market.day + 1);
+  assert.equal(w.season.crisis!.over, true, 'ended early');
+});

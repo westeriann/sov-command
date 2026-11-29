@@ -50,6 +50,7 @@ import {
   type Demand, type DemandKind, type LawId, type Legislature, type PoliticsPrivate,
 } from '../../shared/politics.ts';
 import { FACTIONS, PILLAR_COLLAPSE_CHANCE, PILLAR_LOYAL, PILLAR_REVOLT, PILLAR_REVOLT_CHANCE, ideologyGap, pillarStability } from '../../shared/society.ts';
+import { CRISES, CRISIS_AID_SHARE, CRISIS_CHANCE, CRISIS_FROM_DAY, CRISIS_GAP, CRISIS_KINDS, DIPLOMATIC_SHARE, ECONOMIC_SHARE, MEGAPROJECTS, VICTORIES, type CrisisKind, type MegaId, type VictoryKind } from '../../shared/endgame.ts';
 import { MORE_EVENTS, type EventCond, type Fx } from '../../shared/events-more.ts';
 import { EVENTS, EVENT_DAYS, EVENT_PILLARS, type EventKey, type PendingEvent } from '../../shared/events.ts';
 import { ADVISER_AREAS, type AdviserArea } from '../../shared/protocol.ts';
@@ -107,6 +108,8 @@ export interface NationState {
   event?: PendingEvent; // a decision waiting for the player
   nextEvent?: number; // game day
   flags?: Record<string, number>; // event chains: key -> game day it fires
+  mega?: { id: MegaId; days: number }; // the megaproject under way: days of work done
+  megaDone?: MegaId[];
   mods?: { until: number; growth?: number; stability?: number; research?: number; build?: number; landAttack?: number }[]; // lasting effects of event answers
   parties?: Party[];
   campaign?: number; // poll bonus for the governing parties until the election
@@ -273,7 +276,15 @@ export class World {
   nuked: number[] = [];
   private warDirty = false;
   /** The match's running scores (kept under its old name, 'season', in saves). */
-  season: { number: number; startedAt: number; endsAt: number; scores: Record<number, number>; history: { d: number; s: Record<number, number>; p?: Record<number, number> }[]; dominance: number; winner?: number };
+  season: {
+    number: number; startedAt: number; endsAt: number; scores: Record<number, number>; history: { d: number; s: Record<number, number>; p?: Record<number, number> }[]; dominance: number; winner?: number;
+    /** How the match was won. */
+    winKind?: VictoryKind;
+    /** The other roads to victory: who is on them, and for how many days. */
+    paths?: { economic?: { nation: number; days: number }; diplomatic?: { nation: number; days: number } };
+    /** The world crisis under way (or the last one, kept to space them out). */
+    crisis?: { kind: CrisisKind; since: number; until: number; aid: number[]; over?: boolean };
+  };
   private power = new Map<number, number>();
   listener: WorldListener | null = null;
   /** The map and mode this world was made with. */
@@ -499,6 +510,18 @@ export class World {
     if ((n.gov.oppositionUntil ?? -1) > this.market.day) { e.growth -= 0.002; e.stability += 3; } // a new government's honeymoon
     if ((n.flags?.slump ?? -1) > this.market.day) e.growth -= 0.003; // a long strike
     if ((n.flags?.purge ?? -1) > this.market.day) { e.landAttack -= 0.1; e.landDefense -= 0.1; } // officers purged
+    for (const id of n.megaDone ?? []) {
+      const b = MEGAPROJECTS[id].bonus; // finished megaprojects
+      e.growth += b.growth ?? 0; e.stability += b.stability ?? 0; e.research += b.research ?? 0; e.build += b.build ?? 0; e.landDefense += b.landDefense ?? 0; e.naval += b.naval ?? 0;
+    }
+    const cr = this.season.crisis;
+    if (cr && !cr.over && cr.until > this.market.day) {
+      const spec = CRISES[cr.kind]; // a world crisis strikes everyone (those who helped feel it less)
+      if (!(spec.spared && n.megaDone?.includes(spec.spared))) {
+        const k = cr.aid.includes(n.id) ? 0.6 : 1;
+        e.growth += spec.growth * k; e.stability += spec.stability * k; e.research += (spec.research ?? 0) * k;
+      }
+    }
     for (const m of n.mods ?? []) {
       if (m.until <= this.market.day) continue; // event answers' lasting effects
       e.growth += m.growth ?? 0; e.stability += m.stability ?? 0; e.research += m.research ?? 0; e.build += m.build ?? 0; e.landAttack += m.landAttack ?? 0;
@@ -733,6 +756,7 @@ export class World {
       spy: n.spy ? { nets: Object.fromEntries(Object.entries(n.spy.nets).map(([k, v]) => [k, Math.round(v)])), building: n.spy.building, counter: n.spy.counter,
         foreign: Math.round(Math.max(0, ...[...this.nations.values()].map((x) => x.spy?.nets[n.id] ?? 0))) } : { nets: {}, building: [], counter: 0, foreign: Math.round(Math.max(0, ...[...this.nations.values()].map((x) => x.spy?.nets[n.id] ?? 0))) },
       warScores: Object.fromEntries(this.military.enemiesOf(n.id).map((x) => [x, this.warScore(n.id, x)])),
+      mega: n.mega ? { id: n.mega.id, days: Math.floor(n.mega.days) } : undefined, megaDone: n.megaDone,
       reparations: [...(n.repay ?? []).map((r) => ({ to: r.to, share: r.share, until: r.until })),
         ...[...this.nations.values()].flatMap((x) => (x.repay ?? []).filter((r) => r.to === n.id).map((r) => ({ to: x.id, share: -r.share, until: r.until })))],
       demil: n.mil.demil && n.mil.demil.until > this.market.day ? n.mil.demil : undefined,
@@ -816,7 +840,15 @@ export class World {
       .sort((a, b) => b.score - a.score).slice(0, 20);
     const hallOfFame = (this.db.prepare('select number, ended_at, standings from seasons order by number desc limit 10').all() as { number: number; ended_at: number; standings: string }[])
       .map((r) => ({ season: r.number, endedAt: r.ended_at, ...(JSON.parse(r.standings)[0] ?? {}) }));
-    return { number: s.number, startedAt: s.startedAt, endsAt: s.endsAt, leaders, history: s.history, hallOfFame, winner: s.winner, dominance: s.dominance, day: this.market.day };
+    const cr = s.crisis && !s.crisis.over && s.crisis.until > this.market.day ? s.crisis : undefined;
+    const live = [...this.nations.values()].filter((x) => !x.annexedBy).length;
+    return {
+      number: s.number, startedAt: s.startedAt, endsAt: s.endsAt, leaders, history: s.history, hallOfFame, winner: s.winner, dominance: s.dominance, day: this.market.day,
+      winKind: s.winKind, paths: s.paths,
+      leader: [...this.power.entries()].sort((a, b) => b[1] - a[1])[0]?.[0],
+      crisis: cr ? { kind: cr.kind, until: cr.until, aid: cr.aid.length, needed: Math.ceil(live * CRISIS_AID_SHARE) } : undefined,
+      wonders: Object.fromEntries([...this.nations.values()].filter((x) => x.megaDone?.length || x.mega).map((x) => [x.id, { done: x.megaDone ?? [], building: x.mega ? { id: x.mega.id, share: Math.round((x.mega.days / MEGAPROJECTS[x.mega.id].days) * 100) } : undefined }])),
+    };
   }
 
   /** Daily scores: a weighted share of the world's wealth, people, armed strength and science. */
@@ -836,6 +868,18 @@ export class World {
     }
     // domination: a nation holding 40% of world power for 60 game days ends the season early
     this.season.dominance = top >= 0.4 ? this.season.dominance + 1 : 0;
+    // the other roads to victory: a share of the world's GDP, or a bloc holding half the world's power
+    const paths = (this.season.paths ??= {});
+    const rich = [...live].sort((a, b) => b.econ.gdp - a.econ.gdp)[0];
+    if (rich && rich.econ.gdp / tot.gdp >= ECONOMIC_SHARE) paths.economic = { nation: rich.id, days: paths.economic?.nation === rich.id ? paths.economic.days + 1 : 1 };
+    else paths.economic = undefined;
+    let bestBloc: { leader: number; share: number } | undefined;
+    for (const b of this.diplomacy.blocs) {
+      const share = b.members.reduce((sum, x) => sum + (this.power.get(x) ?? 0), 0);
+      if (!bestBloc || share > bestBloc.share) bestBloc = { leader: b.leader, share };
+    }
+    if (bestBloc && bestBloc.share >= DIPLOMATIC_SHARE) paths.diplomatic = { nation: bestBloc.leader, days: paths.diplomatic?.nation === bestBloc.leader ? paths.diplomatic.days + 1 : 1 };
+    else paths.diplomatic = undefined;
     // every other day: the leaders' scores and their share of world power (which rises and falls)
     if (this.market.day % 2 === 0) {
       const best = Object.entries(this.season.scores).sort((a, b) => b[1] - a[1]).slice(0, 8);
@@ -860,15 +904,18 @@ export class World {
   }
 
   /** One nation dominates the world: the match is won. Recorded, rewarded and announced once; the world keeps going. */
-  declareVictory() {
+  declareVictory(kind: VictoryKind = 'domination', who?: number) {
     const s = this.season;
-    const top = [...this.power.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (s.winner !== undefined) return;
+    const top = who !== undefined ? [who, 0] as const : [...this.power.entries()].sort((a, b) => b[1] - a[1])[0];
     if (!top) return;
     s.winner = top[0];
+    s.winKind = kind;
     const n = this.nations.get(top[0])!;
     this.db.prepare('insert or replace into seasons (number, ended_at, standings) values (?, ?, ?)').run(1, Date.now(), JSON.stringify([{ nation: n.id, name: this.defs.get(n.id)!.name, player: n.player, score: Math.round(s.scores[n.id] ?? 0) }]));
     if (n.controller === 'human' && n.userId) { this.achievements.award(n.userId, 'champion'); this.achievements.award(n.userId, 'top10'); }
-    this.event('world', n.id, `Domination victory: the ${this.defs.get(n.id)!.name}${n.player ? ` led by ${n.player}` : ''} has held 40% of the world's power for 60 days and wins the match. The world goes on.`);
+    const how = { domination: 'has held 40% of the world\'s power for 60 days', economic: 'has held 30% of the world\'s wealth for 120 days', diplomatic: 'has led a bloc holding half the world\'s power for 90 days', scientific: 'has launched the starship' }[kind];
+    this.event('world', n.id, `${VICTORIES[kind].name} victory: the ${this.defs.get(n.id)!.name}${n.player ? ` led by ${n.player}` : ''} ${how}, and wins the match. The world goes on.`);
     this.saveState();
   }
 
@@ -1002,6 +1049,25 @@ export class World {
         n.mil.queue.push({ type: order.unit, progress: 0, paid: true });
         this.touch(n, false);
         return ok;
+      }
+      case 'megaproject': {
+        const id = order.id as MegaId | null;
+        if (id === null) {
+          if (!n.mega) return fail('bad_request', 'No megaproject under way.');
+          this.event('politics', n.id, `${this.defs.get(n.id)!.short}: work on the ${MEGAPROJECTS[n.mega.id].name.toLowerCase()} is abandoned (money spent is lost).`);
+          n.mega = undefined;
+          this.touch(n);
+          return { ok: true };
+        }
+        const spec = MEGAPROJECTS[id];
+        if (!spec) return fail('bad_request', 'No such megaproject.');
+        if (!n.tech.done.includes(spec.needs)) return fail('not_allowed', `Research ${TECH_BY_ID.get(spec.needs)?.name ?? spec.needs} first.`);
+        if (n.megaDone?.includes(id)) return fail('not_allowed', 'Already built.');
+        if (n.mega) return fail('not_allowed', `Finish the ${MEGAPROJECTS[n.mega.id].name.toLowerCase()} first.`);
+        n.mega = { id, days: 0 };
+        this.event('world', n.id, `The ${this.defs.get(n.id)!.name} begins work on ${spec.name.toLowerCase().startsWith('the ') ? spec.name.toLowerCase() : `a ${spec.name.toLowerCase()}`}.`);
+        this.touch(n);
+        return { ok: true };
       }
       case 'invade': {
         const ids = Array.isArray(order.units) ? order.units.slice(0, 200).map(Number) : [];
@@ -1726,7 +1792,12 @@ export class World {
     this.handleMilEvents(events);
     this.runEconomy(realNow);
     // a match, not seasons: holding 40% of world power for 60 game days wins it (announced once; play goes on)
-    if (this.season.dominance >= 60 && !this.season.winner) this.declareVictory();
+    if (!this.season.winner) {
+      const p = this.season.paths;
+      if (this.season.dominance >= VICTORIES.domination.days!) this.declareVictory('domination');
+      else if (p?.economic && p.economic.days >= VICTORIES.economic.days!) this.declareVictory('economic', p.economic.nation);
+      else if (p?.diplomatic && p.diplomatic.days >= VICTORIES.diplomatic.days!) this.declareVictory('diplomatic', p.diplomatic.nation);
+    }
     this.persist();
   }
 
@@ -1823,6 +1894,7 @@ export class World {
     let weekly = false;
     while (this.market.day < today) {
       this.militaryDay();
+      this.crisisDay(this.market.day);
       this.builtOutput();
       // occupation costs the owner output, revenue and stability
       if (this.diplomacy.expire(this.market.day)) this.warChanged();
@@ -1850,7 +1922,7 @@ export class World {
         spendFactor: this.hasLaw(n, 'austerity') ? 0.9 : 1,
         shortageFactor: this.hasLaw(n, 'rationing') ? 0.5 : 1,
         stockFactor: this.hasLaw(n, 'strategic_reserves') ? 1.5 : 1,
-        tradeGrowth: this.hasLaw(n, 'free_trade') ? 1.5 : 1,
+        tradeGrowth: (this.hasLaw(n, 'free_trade') ? 1.5 : 1) * (n.megaDone?.includes('world_exchange') ? 2 : 1),
         interest: this.interestRate(n),
       }));
       runDay(inputs, this.market, this.market.day + 1);
@@ -3208,8 +3280,50 @@ export class World {
     this.touch(n, false);
   }
 
+  /** A day's work on the nation's megaproject: paid for daily, faster with construction bonuses. */
+  private megaDay(n: NationState, day: number) {
+    if (!n.mega) return;
+    const spec = MEGAPROJECTS[n.mega.id];
+    if (n.econ.treasury < -n.econ.gdp * 0.3) return; // broke: the work stops until the money comes back
+    n.econ.treasury -= spec.cost / spec.days;
+    n.mega.days += 1 + Math.max(-0.5, this.effects(n.id).build * 0.5);
+    if (n.mega.days < spec.days) return;
+    const id = n.mega.id;
+    n.mega = undefined;
+    n.megaDone = [...(n.megaDone ?? []), id];
+    this.effectCache.delete(n.id);
+    this.event('world', n.id, `The ${this.defs.get(n.id)!.name} completes ${spec.name.toLowerCase().startsWith('the ') ? spec.name.toLowerCase() : `the ${spec.name.toLowerCase()}`}: ${spec.gives.toLowerCase()}.`);
+    if (id === 'starship') this.declareVictory('scientific', n.id);
+    this.touch(n);
+    void day;
+  }
+
+  /** World crises: one at a time in the later game; every nation is asked to help, and enough help ends it early. */
+  private crisisDay(day: number) {
+    const s = this.season, cr = s.crisis;
+    const live = [...this.nations.values()].filter((x) => !x.annexedBy);
+    if (cr && !cr.over) {
+      if (day >= cr.until || cr.aid.length >= Math.ceil(live.length * CRISIS_AID_SHARE)) {
+        cr.over = true;
+        cr.until = Math.min(cr.until, day);
+        for (const n of live) this.effectCache.delete(n.id);
+        this.event('world', undefined, `${CRISES[cr.kind].name}: ${day >= cr.until ? 'the worst is over.' : `the world's response has ended it early (${cr.aid.length} nations helped).`}`);
+      }
+      return;
+    }
+    if (day < CRISIS_FROM_DAY || (cr && day - cr.until < CRISIS_GAP) || this.rand() >= CRISIS_CHANCE) return;
+    const kind = CRISIS_KINDS[Math.floor(this.rand() * CRISIS_KINDS.length)];
+    s.crisis = { kind, since: day, until: day + CRISES[kind].days, aid: [] };
+    this.event('world', undefined, `${CRISES[kind].name}: ${CRISES[kind].text} Every nation is asked to help.`);
+    for (const n of live) {
+      this.effectCache.delete(n.id);
+      if (n.event) n.flags = { ...n.flags, [`crisis_${kind}`]: day + 2 }; else this.raiseEvent(n, `crisis_${kind}`, day);
+    }
+  }
+
   private statecraftDay(n: NationState, day: number) {
     const human = n.controller === 'human' && !n.autopilot;
+    this.megaDay(n, day);
     this.advisersDay(n, day);
     // reparations
     if (n.repay?.length) {
@@ -3388,6 +3502,7 @@ export class World {
     const k = `${ev.key}:${i}`;
     const data = MORE_EVENTS[ev.key]?.options[i];
     if (data) this.applyFx(n, data.fx, day);
+    if (ev.key.startsWith('crisis_') && i === 0 && this.season.crisis && !this.season.crisis.over && !this.season.crisis.aid.includes(n.id)) this.season.crisis.aid.push(n.id);
     // the pillars move by the table every answer shows (Business, People, Military)
     for (const [f, v] of Object.entries(EVENT_PILLARS[k] ?? {})) fac(f as 'military' | 'business' | 'public', v);
     switch (k) {

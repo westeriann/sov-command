@@ -441,6 +441,7 @@ let soundRef: Sound | null = null;
     borders: (open) => conn.send({ t: 'order', order: { kind: 'borders', open } }),
     buildAt: (id) => buildAt(id),
     showProvince: (id) => { economy.close(); hud.setOpenPanel(null); flyToProvince(id); },
+    megaproject: (id) => conn.send({ t: 'order', order: { kind: 'megaproject', id } }),
     goToNation: (id) => nationCard.show(id, lastPointer[0], lastPointer[1]),
   });
   document.addEventListener('economy-closed', () => hud.setOpenPanel(null));

@@ -269,7 +269,10 @@ const CHAPTERS: Chapter[] = [
   },
   {
     id: 'scoring', title: 'Scoring and rankings', html: () => `
-      <p>${L('module:rankings', 'Rankings')} (<kbd>K</kbd>) shows match scores, the leaderboard, nation comparisons, your missions and achievements, and replays of how the map changed.</p>`,
+      <p>${L('module:rankings', 'Rankings')} (<kbd>K</kbd>) shows match scores, the leaderboard, nation comparisons, your missions and achievements, and replays of how the map changed.</p>
+      <p><b>Four roads to victory</b>; the first nation down any of them wins the match, and play goes on afterwards. <b>Domination</b>: hold 40% of world power for 60 game days. <b>Economic</b>: hold 30% of the world's GDP for 120 game days. <b>Diplomatic</b>: lead a bloc whose members hold half the world's power for 90 game days. <b>Scientific</b>: build the starship. Rankings shows who is furthest along each.</p>
+      <p><b>Megaprojects</b> (${L('module:economy', 'Economy')} · Projects): eight great works unlocked by the last eras of research: a space elevator, orbital habitats, a Dyson array, a world exchange, a climate engine, a planetary shield, the digital archive and the starship. One at a time, paid for day by day over one to three years, each with a lasting bonus. Construction bonuses speed them up; work stops while your treasury is deep in debt.</p>
+      <p><b>World crises</b>: from the second year a pandemic, a financial crash, a climate shock, a solar storm or a volcanic winter can strike every nation at once, cutting growth and stability for months. Every nation is asked to help: <g>those who help feel it less</g>, and <g>once a quarter of all nations have helped, the crisis ends early</g>. The climate engine spares a nation climate shocks and volcanic winters.</p>`,
   },
   {
     id: 'keys', title: 'Keyboard', html: () => `

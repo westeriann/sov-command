@@ -1,6 +1,7 @@
 import { art } from './art-icons';
 // Rankings: the match leaderboard, a chart of the leaders' scores, the hall of
 // fame, a replay of how the map changed, and a nation's history.
+import { CRISES, VICTORIES } from '../../shared/endgame';
 import type { Game } from './game';
 import { flagSvg } from '../../shared/flags';
 import { flagOf } from './customize';
@@ -68,11 +69,12 @@ export class RankingsPanel {
     this.panel.innerHTML = `${head}
       <div class="econ-body">
         <div class="econ-kpis">
-          <div><span>Match day</span><b>${(s.day ?? 0).toLocaleString('en-US')}</b><em>${s.winner !== undefined ? `won by the ${name(s.winner)}` : 'no winner yet: the match goes on'}</em></div>
+          <div><span>Match day</span><b>${(s.day ?? 0).toLocaleString('en-US')}</b><em>${s.winner !== undefined ? `won by the ${name(s.winner)}${s.winKind ? ` (${VICTORIES[s.winKind].name.toLowerCase()})` : ''}` : 'no winner yet: the match goes on'}</em></div>
           <div><span>Leader</span><b>${s.leaders[0] ? name(s.leaders[0].nation) : '—'}</b><em>${s.leaders[0] ? `${s.leaders[0].score.toLocaleString('en-US')} points` : ''}</em></div>
-          <div><span>How to win</span><b>Power</b><em>40% wealth, 30% people, 20% forces, 10% science, scored every game day</em></div>
-          <div><span>Domination victory</span><b>40% for 60 days</b><em>${s.winner !== undefined ? 'claimed' : s.dominance ? `the leader has held it ${s.dominance} days` : 'hold 40% of world power for 60 game days'}</em></div>
+          <div><span>Power</span><b>Score</b><em>40% wealth, 30% people, 20% forces, 10% science, scored every game day</em></div>
+          ${s.crisis ? `<div class="crisis-kpi"><span>World crisis</span><b class="down">${esc(CRISES[s.crisis.kind].name)}</b><em>${s.crisis.aid} of ${s.crisis.needed} nations helping to end it · ${Math.max(0, s.crisis.until - (s.day ?? 0))} days left at worst</em></div>` : ''}
         </div>
+        ${this.victoryHtml()}
         ${this.goalsHtml()}
         <div class="econ-cols">
           <section>
@@ -123,6 +125,33 @@ export class RankingsPanel {
     const nm = (id: number) => esc(this.pol.nations.get(id)?.short ?? '');
     box.innerHTML = `<div class="chart-legend"><span><i style="background:${LINE_COLORS[0]}"></i>${nm(a)}</span><span><i style="background:${LINE_COLORS[1]}"></i>${nm(b)}</span></div>
       <div class="mini-charts">${chart('g', 'GDP')}${chart('a', 'Forces')}${chart('p', 'Provinces held')}</div>`;
+  }
+
+  /** The four roads to victory, and who is furthest along each. */
+  private victoryHtml() {
+    const s = this.game.season!, me = this.game.mine?.id;
+    const name = (id?: number) => (id === undefined ? '—' : esc(this.pol.nations.get(id)?.short ?? `Nation ${id}`));
+    const bar = (f: number) => `<span class="dev-bar"><i style="width:${Math.round(Math.min(1, f) * 100)}%"></i></span>`;
+    const won = s.winner !== undefined;
+    // the starship: who is furthest along
+    let ship: { id: number; share: number } | undefined;
+    for (const [id, w] of Object.entries(s.wonders ?? {})) {
+      const share = w.done.includes('starship') ? 100 : w.building?.id === 'starship' ? w.building.share : 0;
+      if (share && (!ship || share > ship.share)) ship = { id: Number(id), share };
+    }
+    const row = (k: keyof typeof VICTORIES, who: number | undefined, days: number, total?: number, note = '') => {
+      const v = VICTORIES[k], f = total ? days / total : days / 100;
+      return `<tr${who === me && who !== undefined ? ' class="mine-row"' : ''}><th scope="row">${v.name}</th><td class="muted">${esc(v.how)}</td>
+        <td>${who !== undefined ? `${name(who)} ${bar(f)} ${total ? `${days} of ${total} days` : `${days}%`}` : '<span class="muted">nobody yet</span>'}${note}</td></tr>`;
+    };
+    return `<span class="label">ROADS TO VICTORY${won ? ' · THE MATCH IS WON' : ''}</span>
+      <div class="table-wrap"><table class="league victory-table"><tbody>
+        ${row('domination', s.dominance ? s.leader : undefined, s.dominance ?? 0, VICTORIES.domination.days)}
+        ${row('economic', s.paths?.economic?.nation, s.paths?.economic?.days ?? 0, VICTORIES.economic.days)}
+        ${row('diplomatic', s.paths?.diplomatic?.nation, s.paths?.diplomatic?.days ?? 0, VICTORIES.diplomatic.days)}
+        ${row('scientific', ship?.id, ship?.share ?? 0)}
+      </tbody></table></div>
+      <p class="hint">The first nation down any road wins the match; play goes on afterwards. Megaprojects (the starship among them) are begun from Economy · Projects.</p>`;
   }
 
   /** The player's missions and achievements. */
