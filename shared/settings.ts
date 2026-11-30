@@ -1,3 +1,4 @@
+import type { Scenario } from './scenario';
 // The options a game is created with: which map, which mode, and the rest of
 // the choices on the create-game screen. They are fixed when the world is
 // made and kept with it, so a save or a hosted world always plays as it began.
@@ -50,6 +51,8 @@ export interface NewGame extends GameSettings {
   speed?: number;
   /** Single player: lead this nation from the first moment (else choose on the map). */
   nation?: number;
+  /** A scenario of the player's own making (see scenario.ts): the world is made with its changes. */
+  scenario?: Scenario;
   /** Hosting: real minutes a leader may be away before advisers take over (0: never). */
   autopilotMin?: number;
   /** Hosting: real days a leader may be away before the nation goes back to the AI (0: never). */

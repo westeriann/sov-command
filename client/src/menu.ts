@@ -1,4 +1,5 @@
 import { art } from './art-icons';
+import { getScenario, listScenarios } from './scenario-store';
 import { ASSET_BASE } from './config';
 import {
   AUTOPILOT_CHOICES, DEFAULT_SETTINGS, GAME_MODES, HOST_SPEEDS, MAPS, MODE_INFO, RELEASE_CHOICES, START_SPEEDS,
@@ -29,6 +30,8 @@ export interface MenuActions {
   /** The top bar's figures: every choice, what is shown now, and how to change it. */
   topbar?: { items: [string, string][]; defaults: string[]; get(): string[]; set(ids: string[]): void };
   mineId?: () => number | undefined;
+  /** Open the scenario editor (single player). */
+  editor?: () => void;
 }
 
 /** What the desktop app offers the page (see desktop/preload.cjs). */
@@ -96,6 +99,8 @@ export class MainMenu {
   private tip = Math.floor(Math.random() * TIPS.length);
   /** The create-game screen's choices, remembered between games. */
   private draft: NewGame = MainMenu.loadDraft();
+  /** The scenario chosen on the create-game screen (by name), or none: the planet as generated. */
+  private scenarioName = '';
   private lastHosted: Partial<NewGame> | null | undefined;
   private confirmNew = false;
 
@@ -107,7 +112,7 @@ export class MainMenu {
     return d;
   }
   private saveDraft() {
-    const { nation: _n, ...keep } = this.draft;
+    const { nation: _n, scenario: _s, ...keep } = this.draft;
     try { localStorage.setItem('sov.newgame', JSON.stringify(keep)); } catch { /* storage blocked */ }
   }
   private tipTimer = 0;
@@ -165,6 +170,12 @@ export class MainMenu {
     this.render();
   }
 
+  /** The create-game screen with this scenario chosen (from the editor's Play). */
+  newGameWith(scenarioName: string) {
+    this.scenarioName = scenarioName;
+    if (this.isOpen) { this.page = 'newgame'; this.confirmNew = false; this.render(); } else this.open('newgame');
+  }
+
   open(page: Page = 'main') {
     if (!this.ready) return;
     this.isOpen = true;
@@ -203,6 +214,8 @@ export class MainMenu {
       this.render();
     }
     else if (m === 'back') { this.page = 'main'; this.render(); }
+    else if (m === 'editor') this.a.editor?.();
+    else if (m === 'scenario') { this.scenarioName = t.dataset.name ?? ''; this.confirmNew = false; this.render(); }
     else if (m === 'manual') { this.close(); this.a.manual(); }
     else if (m === 'ng') {
       // a choice on the create-game screen
@@ -216,7 +229,8 @@ export class MainMenu {
     else if (m === 'newgame-yes') {
       if (!this.confirmNew) { this.confirmNew = true; this.render(); return; }
       this.saveDraft();
-      this.a.newGame({ ...this.draft });
+      const scenario = this.scenarioName ? getScenario(this.scenarioName) : undefined;
+      this.a.newGame({ ...this.draft, ...(scenario ? { scenario, nation: undefined } : {}) });
     }
     else if (m === 'host-new') { this.startHosting({ map: this.draft.map, mode: this.draft.mode, fast: false, speed: this.draft.speed && HOST_SPEEDS.includes(this.draft.speed) ? this.draft.speed : 1, autopilotMin: this.draft.autopilotMin, releaseDays: this.draft.releaseDays }); }
     else if (m === 'save' || m === 'load' || m === 'delete') {
@@ -324,6 +338,7 @@ export class MainMenu {
       ${a.offline ? btn('play', 'Single player', `Continue your campaign${a.settings?.() ? ` · ${MODE_INFO[a.settings()!.mode].name}` : ''}`) : btn('play', 'Play', `Return to the world${a.settings?.() ? ` · ${MODE_INFO[a.settings()!.mode].name}` : ''}`)}
       ${a.offline ? btn('page', 'Save and load', 'Keep your world under a name, or go back to one', 'data-page="saves"') : ''}
       ${a.offline ? btn('page', 'New campaign', 'Choose the map, game mode, your nation and the rules, and start a fresh world', 'data-page="newgame"') : ''}
+      ${a.offline && a.editor ? btn('editor', 'Scenario editor', 'Make a world of your own: borders, nations, how they start, and your own events') : ''}
       ${btn('page', 'Multiplayer', a.offline ? 'Join a world server with other players' : 'You are playing on a shared world', 'data-page="multiplayer"')}
       ${btn('page', 'Options', 'Graphics, sound, interface and game speed', 'data-page="options"')}
       ${btn('manual', 'Manual', 'How everything works, with links into the game')}
@@ -348,12 +363,20 @@ export class MainMenu {
       <div class="ng-grid">
         <section><span class="label">MAP</span>
           <div class="ng-cards">${MAPS.map((m) => pick('map', m.id, d.map === m.id, `<b>${esc(m.name)}</b><span>${esc(m.text)}</span>`)).join('')}
-            <div class="ng-card soon" aria-disabled="true"><b>Custom maps</b><span>Worlds of your own making will appear here in a later version.</span></div></div>
+          </div>
         </section>
+        ${single ? `<section><span class="label">SCENARIO</span>
+          <div class="ng-cards">
+            <button type="button" class="ng-card${this.scenarioName ? '' : ' on'}" data-m="scenario" data-name="" aria-pressed="${!this.scenarioName}"><b>The planet as it is</b><span>Every nation as the world was generated.</span></button>
+            ${listScenarios().map((s) => `<button type="button" class="ng-card${this.scenarioName === s.name ? ' on' : ''}" data-m="scenario" data-name="${esc(s.name)}" aria-pressed="${this.scenarioName === s.name}"><b>${esc(s.name)}</b><span>${esc((s.description ?? '').slice(0, 140) || `${s.nations.length} nations changed · ${Object.keys(s.owners).length} provinces moved · ${s.events.length} events`)}</span></button>`).join('')}
+            ${this.a.editor ? '<button type="button" class="ng-card" data-m="editor"><b>+ Make one</b><span>Open the scenario editor.</span></button>' : ''}
+          </div>
+        </section>` : ''}
         <section><span class="label">GAME MODE</span>
           <div class="ng-cards">${GAME_MODES.map((k) => pick('mode', k, d.mode === k, `<b>${esc(MODE_INFO[k].name)}</b><em>${esc(MODE_INFO[k].tagline)}</em><span>${esc(MODE_INFO[k].text)}</span>`)).join('')}</div>
         </section>
-        ${single ? `<section><span class="label">YOUR NATION</span>
+        ${single && this.scenarioName ? `<section><span class="label">YOUR NATION</span><p class="hint">${(() => { const s = getScenario(this.scenarioName); return s?.play !== undefined ? 'The scenario chooses it for you.' : 'Choose it on the map once the world opens.'; })()}</p></section>` : ''}
+        ${single && !this.scenarioName ? `<section><span class="label">YOUR NATION</span>
           <select id="ngNation" class="text-input" aria-label="Your nation"><option value="">Choose on the map once the world opens</option>
             ${nations.map((n) => `<option value="${n.id}" ${d.nation === n.id ? 'selected' : ''}>${esc(n.name)}${n.gdp ? ` · GDP $${Math.round(n.gdp).toLocaleString('en-US')}bn` : ''}</option>`).join('')}</select>
           <p class="hint">Every other nation is run by the AI.</p>
@@ -367,7 +390,7 @@ export class MainMenu {
           <div class="ng-rule"><span>A nation goes back to the AI when its leader is away</span>${seg('releaseDays', RELEASE_CHOICES, (v) => (v === 0 ? 'never' : `${v} day${v > 1 ? 's' : ''}`), d.releaseDays ?? 7)}</div>`}
         </section>
       </div>
-      <p class="ng-summary mono">${esc(MAPS.find((m) => m.id === d.map)?.name ?? '')} · ${esc(mode.name)}${mode.research !== 1 ? ' (research at half cost)' : ''} · ${speed}×${single ? `${d.fast ? ' · up to 20×' : ' · up to 5×'}${d.ironman ? ' · Ironman' : ''} · ${d.nation !== undefined ? esc(nations.find((n) => n.id === d.nation)?.name ?? '') : 'nation chosen on the map'}` : ''} · from 1 January 2026</p>
+      <p class="ng-summary mono">${esc(MAPS.find((m) => m.id === d.map)?.name ?? '')} · ${esc(mode.name)}${mode.research !== 1 ? ' (research at half cost)' : ''} · ${speed}×${single ? `${d.fast ? ' · up to 20×' : ' · up to 5×'}${d.ironman ? ' · Ironman' : ''} · ${this.scenarioName ? `scenario: ${esc(this.scenarioName)}` : d.nation !== undefined ? esc(nations.find((n) => n.id === d.nation)?.name ?? '') : 'nation chosen on the map'}` : ''} · from 1 January ${(this.scenarioName && getScenario(this.scenarioName)?.year) || 2026}</p>
       <div class="menu-row">${single
         ? `<button type="button" class="claim ${this.confirmNew ? 'danger' : 'primary'}" data-m="newgame-yes">${this.confirmNew ? 'Confirm: delete my current world and start' : 'Start the campaign'}</button>`
         : '<button type="button" class="claim primary" data-m="host-new">Start hosting this world</button>'}

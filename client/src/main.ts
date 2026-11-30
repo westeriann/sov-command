@@ -1,4 +1,6 @@
 import { Capitals } from './capitals';
+import { ScenarioEditor } from './scenario-editor';
+import { applyScenario, registerScenario, type RawWorld, type Scenario } from '../../shared/scenario';
 import { EVENTS } from '../../shared/events';
 import { TradeMenu } from './trade-menu';
 import { allDev } from './dev';
@@ -95,8 +97,21 @@ async function start() {
   let menuManual = () => {};
   let musicRef: MusicPlayer | null = null;
 let soundRef: Sound | null = null;
+  /** The scenario editor, over the menu: it edits the planet as generated, whatever world is running. */
+  const openEditor = async () => {
+    const pol = polRef;
+    if (!pol) { window.alert('The planet is still loading: try again in a moment.'); return; }
+    const raw = await (await fetch(`${ASSET_BASE}world/provinces.json`)).json() as RawWorld;
+    const ed = new ScenarioEditor(pol, raw, {
+      play: (sc) => mainMenu.newGameWith(sc.name),
+      close: () => { /* back to the menu */ },
+    });
+    ed.open();
+    if (new URLSearchParams(location.search).has('debug')) Object.assign(window, { sovEditor: ed });
+  };
   const mainMenu = new MainMenu(hudRoot, {
     offline: OFFLINE, desktop,
+    editor: () => void openEditor(),
     continue: () => menuContinue(), newGame: (g) => menuNewGame(g), settings: () => gameRef?.settings, manual: () => menuManual(), pause: (on) => menuPause(on),
     slots: OFFLINE ? (msg) => (connRef as LocalConnection).slots(msg) : undefined,
     lobby: () => (gameRef ? [...gameRef.nations.values()].filter((n) => !n.annexedBy).map((n) => ({ id: n.id, name: polRef?.nations.get(n.id)?.name ?? `Nation ${n.id}`, player: n.player, online: n.online, gdp: gameRef!.economy.get(n.id)?.gdp ?? 0 })) : []),
@@ -112,8 +127,16 @@ let soundRef: Sound | null = null;
   mainMenu.setProgress('Charting the planet', 0.1);
   let world: World;
   let pol: Political;
+  // single player: the world starts first, so the map can be drawn with the scenario it was made with
+  let started: { worker: Worker; scenario: Scenario | null } | null = null;
+  let startError: unknown = null;
   try {
-    [world, pol] = await Promise.all([World.load(`${ASSET_BASE}world`), Political.load(`${ASSET_BASE}world`)]);
+    const starting = OFFLINE ? startWorld(ASSET_BASE).catch((e) => { startError = e; return null; }) : Promise.resolve(null);
+    let scenario: Scenario | null = null;
+    [world, started] = await Promise.all([World.load(`${ASSET_BASE}world`), starting]);
+    scenario = started?.scenario ?? null;
+    registerScenario(scenario);
+    pol = await Political.load(`${ASSET_BASE}world`, scenario ? (d) => applyScenario(d as never, scenario) as never : undefined);
     mainMenu.setProgress('Waking the nations', 0.45);
   } catch (err) {
     document.querySelector('.main-menu')?.remove();
@@ -129,7 +152,7 @@ let soundRef: Sound | null = null;
   let localWorld: Worker | null = null;
   if (OFFLINE) {
     document.body.classList.add('offline');
-    try { localWorld = await startWorld(ASSET_BASE); } catch (err) {
+    try { if (startError || !started) throw startError ?? new Error('The world did not start.'); localWorld = started.worker; } catch (err) {
       document.querySelector('.main-menu')?.remove();
     hudRoot.innerHTML = `<div class="panel fatal"><b>The world could not start in this browser.</b><p class="mono">${String((err as Error).message ?? err)}</p></div>`;
       return;

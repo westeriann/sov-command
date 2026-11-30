@@ -3,6 +3,7 @@
 // Every nation has a controller: the AI, or a human (who may hand the nation
 // to the AI on autopilot). Orders from both go through submit(), so the rules
 // are identical, and the AI only reads what any player could see.
+import { SCENARIO_ERA_MAX, SCENARIO_WEALTH, scenarioKey, type Scenario } from '../../shared/scenario.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DAY, gameTimeAt } from '../../shared/clock.ts';
@@ -132,6 +133,7 @@ export interface WorldOptions {
   seasonMs?: number; // real length of a season (default 28 days)
   singlePlayer?: boolean; // the world runs in the player's own window: advisers may help them govern
   settings?: GameSettings; // how a new world is made (an existing one keeps its own)
+  scenario?: Scenario; // a world of the player's making: how its nations start, and its events
 }
 
 export interface WorldListener {
@@ -360,12 +362,22 @@ export class World {
         });
       }
       const n = this.nations.get(d.id)!;
+      this.scenarioStart(n);
       n.econ.budget = this.brain.initialBudget(n.personality);
       // start with about half a war reserve of munitions
       n.econ.munitions = n.econ.gdp * SPEND_RATE * 0.9 * (n.econ.budget.military / 100) * 0.25;
       this.dirty.add(d.id);
     }
-    if (missing.length && !storedMarket) this.market.day = this.dayIndex();
+    if (missing.length && !storedMarket) {
+      this.market.day = this.dayIndex();
+      // the scenario's events, each on its day, to the nations it names
+      for (const ev of opts.scenario?.events ?? []) {
+        const key = scenarioKey(ev.id);
+        for (const n of this.nations.values()) {
+          if (ev.to === 'all' || ev.to === 'players' || ev.to === n.id) n.flags = { ...n.flags, [key]: this.market.day + Math.max(0, Math.round(ev.day)) };
+        }
+      }
+    }
     // goods added since this world was saved (e.g. timber): seed them as a new world would
     const newGoods = COMMODITIES.filter((c) => [...this.nations.values()].some((n) => n.econ && n.econ.capacity[c] === undefined));
     if (newGoods.length) {
@@ -588,6 +600,22 @@ export class World {
     const share = SPEND_RATE * 0.9 * (n.econ.budget.research / 100);
     const size = Math.min(1.3, Math.max(0.7, 0.8 + 0.1 * Math.log10(Math.max(1, n.econ.gdp) / 10)));
     return share * 1000 * size * (1 + this.effects(n.id).research) * (n.policy.focus === 'research' ? 1.25 : 1);
+  }
+
+  /** A new nation in a scenario: its character, government, wealth and research as the scenario has them. */
+  private scenarioStart(n: NationState) {
+    const s = this.opts.scenario?.nations.find((x) => x.id === n.id);
+    if (!s) return;
+    if (s.personality && PERSONALITIES.includes(s.personality)) { n.personality = s.personality; n.policy = this.brain.initialPolicy(s.personality); }
+    if (s.government && GOVERNMENTS.includes(s.government)) n.gov = { government: s.government };
+    if (s.wealth !== undefined && s.wealth !== 1) {
+      const k = Math.max(SCENARIO_WEALTH[0], Math.min(SCENARIO_WEALTH[1], s.wealth));
+      const e = n.econ;
+      e.gdp *= k; e.treasury *= k;
+      for (const c of COMMODITIES) { e.capacity[c] *= k; e.stock[c] *= k; }
+    }
+    const era = Math.max(0, Math.min(SCENARIO_ERA_MAX, Math.round(s.era ?? 0)));
+    if (era) n.tech.done = [...new Set([...n.tech.done, ...TECHS_LIST.filter((t) => t.tier <= era).map((t) => t.id)])];
   }
 
   /**
@@ -3442,7 +3470,12 @@ export class World {
     if (n.event && day - n.event.day >= EVENT_DAYS) this.resolveEvent(n, 0);
     // follow-ups of earlier answers (flags that are not events are timers for other things)
     const chained = Object.entries(n.flags ?? {}).find(([k, at]) => at <= day && k in EVENTS);
-    if (chained && !n.event) { delete n.flags![chained[0]]; this.raiseEvent(n, chained[0] as EventKey, day); }
+    if (chained && !n.event) {
+      delete n.flags![chained[0]];
+      // a scenario event for the players only passes the AI's nations by
+      const sc = this.opts.scenario?.events.find((e) => scenarioKey(e.id) === chained[0]);
+      if (!(sc?.to === 'players' && n.controller !== 'human')) this.raiseEvent(n, chained[0] as EventKey, day);
+    }
     if (n.mods?.length && day % 30 === 0) n.mods = n.mods.filter((m) => m.until > day);
     if (!n.event && day >= (n.nextEvent ??= day + 30 + (n.id % 40))) {
       n.nextEvent = day + (human ? 50 : 75) + Math.floor(this.rand() * 40); // events move the pillars most: often enough to matter

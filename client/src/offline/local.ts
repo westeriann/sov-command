@@ -2,17 +2,19 @@
 // instead of a server. Same messages, no network.
 import type { ClientMsg, ServerMsg } from '../../../shared/protocol';
 import type { NewGame } from '../../../shared/settings';
+import type { Scenario } from '../../../shared/scenario';
 import type { Game } from '../game';
 import { Connection } from '../net';
 
-export function startWorld(base: string): Promise<Worker> {
+/** Start the world in its worker; it answers with the scenario it was made with (if any). */
+export function startWorld(base: string): Promise<{ worker: Worker; scenario: Scenario | null }> {
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
   installApi(worker);
   return new Promise((resolve, reject) => {
     const onReady = (e: MessageEvent) => {
       if (e.data?.t !== 'ready') return;
       worker.removeEventListener('message', onReady);
-      resolve(worker);
+      resolve({ worker, scenario: (e.data.scenario as Scenario | null) ?? null });
     };
     worker.addEventListener('message', onReady);
     worker.addEventListener('error', (e) => reject(e));

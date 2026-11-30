@@ -4,6 +4,7 @@
 import type { ChatChannel, ClientMsg, ServerMsg } from '../../../shared/protocol';
 import { getMeta, setMeta } from '../../../server/src/schema';
 import { World, nationDefsFrom } from '../../../server/src/world';
+import { applyScenario, registerScenario, type RawWorld, type Scenario } from '../../../shared/scenario';
 import { MemoryDB } from './memdb';
 import { maxSpeed, normalizeSettings, type NewGame } from '../../../shared/settings';
 import { migrate } from '../../../server/src/schema';
@@ -86,7 +87,6 @@ async function save() {
 // ---- start -------------------------------------------------------------------------
 async function start(base: string) {
   const raw = await (await fetch(`${base}world/provinces.json`)).json();
-  const { seed, nations, provinces } = nationDefsFrom(raw);
   // a save made on a different map (the planet was regenerated) cannot continue: start fresh
   // where every province sits, folded into one number: any change to the map's shapes changes it
   const shape = (raw.provinces as { label: [number, number] }[]).reduce((h, p) => (Math.imul(h, 31) + Math.round(p.label[0] * 100) * 7 + Math.round(p.label[1] * 100)) >>> 0, 7);
@@ -103,6 +103,12 @@ async function start(base: string) {
   if (next) await store(null, 'new-game');
   if ((await get('ironman-next')) === '1') { setMeta(db, 'ironman', '1'); await store(null, 'ironman-next'); } // older builds' new game
   if (next?.ironman) setMeta(db, 'ironman', '1');
+  // a scenario: kept with the world (a save always plays as it began), and applied to the map before it is made
+  if (next) setMeta(db, 'scenario', next.scenario ? JSON.stringify(next.scenario) : '');
+  let scenario: Scenario | undefined;
+  try { scenario = JSON.parse(getMeta(db, 'scenario') || 'null') ?? undefined; } catch { scenario = undefined; }
+  registerScenario(scenario);
+  const { seed, nations, provinces } = nationDefsFrom(applyScenario(raw as RawWorld, scenario));
   // the world waits while the tab is closed: pick the clock up where it stopped
   const clock = getMeta(db, 'clock');
   const last = getMeta(db, 'lastGame');
@@ -114,7 +120,7 @@ async function start(base: string) {
   const cap = maxSpeed(normalizeSettings(next ?? JSON.parse(getMeta(db, 'settings') ?? '{}')));
   const speed = Math.min(BASE_SPEED * cap, clock ? JSON.parse(clock).speed : BASE_SPEED * Math.min(cap, startX));
   world = new World(db, seed, nations, {
-    speed, startGame: Date.UTC(2026, 0, 1), aiBudgetPerTick: 150,
+    speed, startGame: Date.UTC(scenario?.year ?? 2026, 0, 1), aiBudgetPerTick: 150, scenario,
     autopilotAfterMs: 1e15, releaseAfterMs: 1e15, seasonMs: 28 * 86_400_000, singlePlayer: true,
     settings: normalizeSettings(next),
   }, provinces);
@@ -137,10 +143,11 @@ async function start(base: string) {
   };
   world.setPresence(ME.id, true);
   // chosen on the create-game screen: lead it from the first moment
-  if (next?.nation !== undefined && !world.nationOf(ME.id)) world.claim(ME, Number(next.nation));
+  const lead = next?.nation ?? next?.scenario?.play;
+  if (lead !== undefined && !world.nationOf(ME.id)) world.claim(ME, Number(lead));
   setInterval(() => { if (paused !== null) return; try { world.tick(); } catch (e) { console.error('tick failed', e); } }, 1000);
   setInterval(() => void save(), 20_000);
-  postMessage({ t: 'ready' });
+  postMessage({ t: 'ready', scenario: scenario ?? null });
 }
 
 // ---- messages from the game interface ----------------------------------------------------

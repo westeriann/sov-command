@@ -61,8 +61,9 @@ export class Political {
   width = 0;
   height = 0;
 
-  static async load(base = '/world'): Promise<Political> {
-    const [data, buf] = await Promise.all([
+  /** Load the map; a transform (a scenario's changes) applies to the world file before it is read. */
+  static async load(base = '/world', transform?: (data: { provinces: Province[]; nations: Nation[] }) => { provinces: Province[]; nations: Nation[] }): Promise<Political> {
+    let [data, buf] = await Promise.all([
       fetch(`${base}/provinces.json`).then((r) => {
         if (!r.ok) throw new Error(`provinces.json: HTTP ${r.status}. Run the province generator.`);
         return r.json() as Promise<{ provinces: Province[]; nations: Nation[] }>;
@@ -73,6 +74,7 @@ export class Political {
       }),
     ]);
     const p = new Political();
+    if (transform) data = transform(data);
     for (const pr of data.provinces) {
       p.provinces.set(pr.id, pr);
       if (pr.nation) p.original.set(pr.id, pr.nation);
