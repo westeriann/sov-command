@@ -152,7 +152,7 @@ input[type="radio"], input[type="checkbox"], input[type="range"] { accent-color:
 .bars .mono { text-align: right; color: var(--muted); }
 .bar { height: 5px; background: rgba(95, 212, 234, 0.15); border-radius: 2px; overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--amber); }
-.nation-card { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--edge-soft); padding-top: 12px; }
+.owner-block { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--edge-soft); padding-top: 12px; }
 .nation-name { display: flex; align-items: center; gap: 10px; font: 700 18px/1.15 var(--f-display); letter-spacing: 0.04em; }
 .nation-name i { width: 14px; height: 14px; border-radius: 3px; flex: none; }
 .link { background: none; border: 0; padding: 0; color: var(--cyan); font: 500 11px var(--f-body); cursor: pointer; }
@@ -279,14 +279,16 @@ input[type="radio"], input[type="checkbox"], input[type="range"] { accent-color:
 .recruit div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .recruit span { font-size: 10px; color: var(--muted); }
 .recruit .claim { width: auto; padding: 7px 12px; flex: none; }
-.war-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--edge-soft); }
+.war-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 10px; padding: 8px 0; border-bottom: 1px solid var(--edge-soft); }
 .war-row div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* the name and its line of text keep a readable width; the buttons drop onto their own line when there is no room */
+.war-row > div:first-child { flex: 1 1 200px; }
 .war-row span { font-size: 10px; color: var(--muted); }
 .war-row .claim { width: auto; padding: 7px 12px; flex: none; }
 .label.sub { margin-top: 6px; color: var(--cyan); }
 .actions-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .actions-row .claim { width: auto; padding: 7px 12px; }
-.war-row div.actions-row { flex-direction: row; flex: none; }
+.war-row div.actions-row { flex-direction: row; flex: 0 1 auto; flex-wrap: wrap; max-width: 100%; }
 #inspector .actions-row { margin: 8px 0; }
 .diplo-window .war-row .link { font-weight: 600; color: var(--text, inherit); }
 .forces-window .selection { padding: 10px 12px; border: 1px solid var(--cyan); border-radius: 4px; background: rgba(95, 212, 234, 0.06); }

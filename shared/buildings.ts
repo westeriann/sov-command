@@ -95,7 +95,7 @@ export function canalSite(p: { kind: string; adj: number[] }, get: (id: number) 
 export function siteFits(t: BuildingType, p: { kind: string; adj: number[]; res?: Partial<Record<string, number>> }, get: (id: number) => { kind: string; adj: number[] } | undefined) {
   const spec = BUILDINGS[t];
   if (spec.coastal && !p.adj.some((q) => get(q)?.kind === 'sea')) return false;
-  if (spec.needs && !((p.res as Record<string, number> | undefined)?.[spec.needs] ?? 0)) return false;
+  if (spec.needs && ((p.res as Record<string, number> | undefined)?.[spec.needs] ?? 0) < MIN_RESOURCE) return false; // the same bar the server holds builds to
   if (spec.site === 'canal' && !canalSite(p, get)) return false;
   return true;
 }

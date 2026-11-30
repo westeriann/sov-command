@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MAX_TIER, TECHS, TECH_BY_ID, TIER_COST, pathTo } from '../../shared/research.ts';
+import { AUTO_QUEUE, MAX_TIER, TECHS, TECH_BY_ID, TIER_COST, autoPlan, pathTo } from '../../shared/research.ts';
 import { openDb } from '../src/db.ts';
 import type { Province } from '../src/military.ts';
 import { World, type NationDef } from '../src/world.ts';
@@ -233,4 +233,34 @@ test('endgame: megaprojects are built day by day; the starship wins the match; a
   const { CRISES } = await import('../../shared/endgame.ts');
   any.crisisDay(w.season.crisis!.since + Math.ceil(CRISES[w.season.crisis!.kind].days * 0.4));
   assert.equal(w.season.crisis!.over, true, 'ended early');
+});
+
+test('the research adviser keeps research going by branch priority, never picks an Off branch, and keeps hand-queued picks', () => {
+  const w = setup();
+  const n = w.nations.get(1)!;
+  // everything Off but land: it only picks land technologies
+  const weights = Object.fromEntries(['economy', 'industry', 'energy', 'sea', 'air', 'space', 'society', 'science'].map((b) => [b, 0])) as Record<string, 0>;
+  assert.equal(w.submit(1, { kind: 'research_auto', on: true, weights: { ...weights, land: 3 } }, 'human').ok, true);
+  assert.ok(n.tech.current, 'something is under way at once');
+  assert.equal(n.tech.queue!.length, AUTO_QUEUE, 'and a few lined up');
+  for (const id of [n.tech.current!, ...n.tech.queue!]) assert.equal(TECH_BY_ID.get(id)!.branch, 'land', `${id} is a land technology`);
+  assert.equal(w.privateView(n).research!.auto?.on, true, 'the player sees it on');
+  // a hand-queued technology stays in the queue
+  const extra = TECHS.find((t) => t.tier === 1 && t.branch === 'economy')!;
+  assert.equal(w.submit(1, { kind: 'research_queue', tech: extra.id }, 'human').ok, true);
+  for (let d = 30; d <= 400; d += 30) w.tick(Date.now() + realPerDay * d);
+  assert.ok(n.tech.done.includes(extra.id) || n.tech.current === extra.id || n.tech.queue!.includes(extra.id), 'the hand-queued pick is kept');
+  assert.ok(n.tech.done.length >= 3, `research went on by itself (${n.tech.done.length} done)`);
+  assert.ok(n.tech.current, 'and never stops');
+  // off: it stops topping up
+  assert.equal(w.submit(1, { kind: 'research_auto', on: false }, 'human').ok, true);
+  assert.equal(n.tech.auto?.weights.land, 3, 'priorities are remembered');
+});
+
+test('the adviser picks cheaper eras first and favours High over Low', () => {
+  const plan = autoPlan([], { land: 3, sea: 1 }, 6);
+  assert.ok(plan.length === 6);
+  assert.ok(TECH_BY_ID.get(plan[0])!.tier === 1, 'starts in the first era');
+  const land = plan.filter((id) => TECH_BY_ID.get(id)!.branch === 'land').length, sea = plan.filter((id) => TECH_BY_ID.get(id)!.branch === 'sea').length;
+  assert.ok(land >= sea, `High (land ${land}) comes up at least as often as Low (sea ${sea})`);
 });

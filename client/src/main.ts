@@ -527,6 +527,7 @@ let soundRef: Sound | null = null;
   research = new ResearchPanel(hudRoot, game, pol, {
     research: (tech) => conn.send({ t: 'order', order: { kind: 'research', tech } }),
     queue: (tech, remove) => conn.send({ t: 'order', order: { kind: 'research_queue', tech, remove } }),
+    auto: (on, weights) => conn.send({ t: 'order', order: { kind: 'research_auto', on, weights } }),
     government: (government) => conn.send({ t: 'order', order: { kind: 'government', government } }),
     propaganda: (mode, target) => conn.send({ t: 'order', order: { kind: 'propaganda', mode, target } }),
   });

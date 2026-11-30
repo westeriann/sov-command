@@ -423,7 +423,7 @@ export class Models3D implements CustomLayerInterface {
   private start = performance.now();
   private repaintQueued = false;
   /** Storms to draw (set by the game from the weather state); shown at every zoom, whatever the 3D switch. */
-  weather: () => { clouds: { lon: number; lat: number; km: number; img: string; rot: number; part: string }[]; flashes: { lon: number; lat: number; km: number }[]; rainFrame: number } = () => ({ clouds: [], flashes: [], rainFrame: 0 });
+  weather: () => { clouds: { lon: number; lat: number; km: number; img: string; rot: number; part: string; seed?: number }[]; flashes: { lon: number; lat: number; km: number }[]; rainFrame: number } = () => ({ clouds: [], flashes: [], rainFrame: 0 });
   /** What was drawn last frame and where, so a click on a model can select it. */
   private picks: Pick[] = [];
 
@@ -733,7 +733,7 @@ export class Models3D implements CustomLayerInterface {
       } else {
         // a cloud in three decks, each a different cloud picture, stretched and nudged its own way, so
         // no two clouds share an outline (copies of one picture, turned, stacked into crosses)
-        const h = Math.abs(Math.sin(c.lon * 12.9898 + c.lat * 78.233) * 43758.5453) % 1, h2 = (h * 7.31) % 1, h3 = (h * 13.7) % 1;
+        const sd = c.seed ?? c.lon * 12.9898 + c.lat * 78.233, h = Math.abs(Math.sin(sd * 12.9898 + 4.1) * 43758.5453) % 1, h2 = (h * 7.31) % 1, h3 = (h * 13.7) % 1;
         const decks: Kind[] = ['cloud0', 'cloud1', 'cloud2'];
         const pick = (k: number) => decks[(Math.floor(h * 3) + k) % 3];
         const sx = 0.7 + h * 0.8, sz = 0.7 + h2 * 0.6, off = size * 0.18;
@@ -743,7 +743,7 @@ export class Models3D implements CustomLayerInterface {
       }
       if (c.part === 'core' && z >= 3) {
         // rain falls from the cloud base to the ground: curtains of streaks standing under the core
-        const base = top - 2500, seed = Math.floor(c.lon * 13 + c.lat * 7);
+        const base = top - 2500, seed = Math.floor(c.seed !== undefined ? c.seed * 11 : c.lon * 13 + c.lat * 7); // fixed per cloud, never by where it is now
         this.at(c.lon, c.lat, 1, 0);
         for (let k = 0; k < 9; k++) {
           const a = seed * 0.37 + k * 2.39, d = size * 0.28 * Math.sqrt((k + 0.5) / 9);

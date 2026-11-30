@@ -7,6 +7,7 @@ import { WAR_SUPPORT } from '../../shared/politics';
 import type { Order } from '../../shared/protocol';
 import type { Game } from './game';
 import type { Political } from './political';
+import { MiniGlobe, hex } from './mini-globe';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -16,12 +17,39 @@ export class WarRoom {
   private target = 0;
   private goal: WarGoal = 'conquest';
   private treaty: PeaceTreaty = { provinces: [], reparations: 0, demilitarize: false };
+  /** The provinces to take, picked one by one on a small globe (kept between redraws). */
+  private globe: MiniGlobe;
 
   constructor(root: HTMLElement, private game: Game, private pol: Political, private order: (o: Order) => void) {
     this.el = document.createElement('div');
     this.el.className = 'modal-backdrop war-room';
     this.el.hidden = true;
     root.appendChild(this.el);
+    this.globe = new MiniGlobe(pol, {
+      colour: (id) => {
+        const p = this.pol.provinces.get(id), me = this.game.mine?.id;
+        if (!p || p.kind !== 'land') return null;
+        if (p.nation === this.target) {
+          if (this.treaty.provinces.includes(id)) return [255, 209, 102];
+          if (id === this.pol.nations.get(this.target)?.capital) return [96, 52, 58];
+          return this.game.war.occupied[id] === me ? [86, 196, 132] : [176, 78, 84];
+        }
+        if (p.nation === me) { const c = hex(this.pol.nations.get(me!)?.color ?? '#5a7da6'); return [c[0] * 0.55, c[1] * 0.55, c[2] * 0.55]; }
+        return null;
+      },
+      pickable: (id) => this.pol.provinces.get(id)?.nation === this.target && id !== this.pol.nations.get(this.target)?.capital,
+      onPick: (id) => {
+        this.treaty.provinces = this.treaty.provinces.includes(id) ? this.treaty.provinces.filter((x) => x !== id) : [...this.treaty.provinces, id];
+        this.render();
+      },
+      hover: (id) => {
+        const p = this.pol.provinces.get(id)!, me = this.game.mine?.id;
+        if (p.nation !== this.target) return `${esc(p.name)} · ${p.nation === me ? 'yours' : esc(this.pol.nations.get(p.nation ?? -1)?.short ?? 'not in this war')}`;
+        if (id === this.pol.nations.get(this.target)?.capital) return `<b>${esc(p.name)}</b> · their capital: it cannot be taken in a treaty`;
+        const held = this.game.war.occupied[id] === me;
+        return `<b>${esc(p.name)}</b> · ${held ? '<span class="up">held by you</span>' : 'still theirs'} · costs ${this.provinceCost(id)} war score · ${this.treaty.provinces.includes(id) ? 'click to drop it' : 'click to take it'}`;
+      },
+    });
     this.el.addEventListener('click', (e) => {
       if (e.target === this.el) { this.close(); return; }
       const t = (e.target as HTMLElement).closest<HTMLElement>('[data-w]');
@@ -34,6 +62,7 @@ export class WarRoom {
       else if (a === 'propose') { this.order({ kind: 'propose', target: this.target, deal: { kind: 'peace', terms: 'treaty', treaty: this.treaty } }); this.close(); }
       else if (a === 'all') { this.treaty.provinces = this.occupied(); this.render(); }
       else if (a === 'none') { this.treaty.provinces = []; this.render(); }
+      else if (a === 'drop') { const id = Number(t.dataset.prov); this.treaty.provinces = this.treaty.provinces.filter((x) => x !== id); this.render(); }
     });
     this.el.addEventListener('change', (e) => {
       const t = e.target as HTMLInputElement;
@@ -61,6 +90,7 @@ export class WarRoom {
     // start from terms the war score can pay for
     while (this.treaty.provinces.length && this.cost() > Math.max(0, this.score())) this.treaty.provinces.pop();
     this.open();
+    this.globe.frame(this.foeProvinces().map((p) => p.id));
   }
 
   private open() { this.el.hidden = false; this.render(); }
@@ -79,6 +109,12 @@ export class WarRoom {
   private cost() {
     const total = this.foeProvinces().reduce((s, p) => s + (p.pop ?? 0), 0) || 1;
     return treatyCost(this.treaty, (id) => (this.pol.provinces.get(id)?.pop ?? 0) / total, this.ourGoal());
+  }
+
+  /** What one province costs in war score (half, when conquest is the war goal). */
+  private provinceCost(id: number) {
+    const total = this.foeProvinces().reduce((sum, p) => sum + (p.pop ?? 0), 0) || 1;
+    return Math.round(PEACE_COST.province((this.pol.provinces.get(id)?.pop ?? 0) / total) * (this.ourGoal() === 'conquest' ? 0.5 : 1));
   }
 
   private renderCost() {
@@ -121,17 +157,17 @@ export class WarRoom {
       return;
     }
     const s = this.score(), goal = this.ourGoal();
-    const total = this.foeProvinces().reduce((sum, p) => sum + (p.pop ?? 0), 0) || 1;
     const occ = new Set(this.occupied());
-    const provs = this.foeProvinces().filter((p) => p.id !== n.capital).sort((a, b) => Number(occ.has(b.id)) - Number(occ.has(a.id)) || (b.pop ?? 0) - (a.pop ?? 0)).slice(0, 40);
     const half = (g: WarGoal) => (goal === g ? 0.5 : 1);
-    const pc = (p: number) => Math.round(PEACE_COST.province((this.pol.provinces.get(p)?.pop ?? 0) / total) * half('conquest'));
+    const picked = this.treaty.provinces.map((id) => this.pol.provinces.get(id)).filter((p): p is NonNullable<typeof p> => !!p);
     this.el.innerHTML = `<div class="panel modal wide">${head('PEACE CONFERENCE')}
       <div class="score-bar"><i class="${s >= 0 ? 'pos' : 'neg'}" style="${s >= 0 ? 'left:50%' : `left:${50 + s / 2}%`};width:${Math.abs(s) / 2}%"></i></div>
       <p class="hint">War score ${s > 0 ? '+' : ''}${s}: land you hold of theirs, battles won and divisions destroyed.${goal ? ` Your war goal, <b>${WAR_GOALS[goal].name.toLowerCase()}</b>, makes matching terms cost half.` : ''} Players answer in their own time; AI governments accept terms their war score can pay for.</p>
       <div class="econ-cols"><section>
-        <span class="label">PROVINCES · land you hold first <button type="button" class="link" data-w="all">all held</button> <button type="button" class="link" data-w="none">none</button></span>
-        <div class="tr-provs">${provs.map((p) => `<label class="check"><input type="checkbox" data-prov="${p.id}" ${this.treaty.provinces.includes(p.id) ? 'checked' : ''}>${esc(p.name)}${occ.has(p.id) ? ' <span class="pill ok">held</span>' : ''}<span class="mono">${pc(p.id)}</span></label>`).join('') || '<p class="hint">No provinces to take.</p>'}</div>
+        <span class="label">PROVINCES TO TAKE · ${picked.length} <button type="button" class="link" data-w="all">all you hold</button> <button type="button" class="link" data-w="none">none</button></span>
+        <div class="tr-globe"></div>
+        <p class="tr-key"><i style="background:#56c484"></i>held by you <i style="background:#b04e54"></i>still theirs <i style="background:#ffd166"></i>taking <i style="background:#60343a"></i>capital</p>
+        <div class="tr-picked">${picked.map((p) => `<button type="button" class="chip" data-w="drop" data-prov="${p.id}" title="Drop it">${esc(p.name)}${occ.has(p.id) ? '' : ' <span class="down">not held</span>'} <span class="mono">${this.provinceCost(p.id)}</span> ×</button>`).join('') || '<span class="hint">None yet: click provinces on the globe.</span>'}</div>
       </section><section>
         <span class="label">OTHER TERMS</span>
         <div class="slider"><label for="trRep"><span>REPARATIONS · ${REPARATION_YEARS} YEARS · ${Math.round(PEACE_COST.reparationsPerPct * half('reparations'))} PER 1%</span><output id="trRepOut">${(this.treaty.reparations * 100).toFixed(1)}%</output></label>
@@ -143,5 +179,7 @@ export class WarRoom {
         <div class="tr-cost">${this.costHtml(this.cost(), s)}</div>
         <div class="actions-row"><button type="button" class="claim primary" data-w="propose">Propose these terms</button><button type="button" class="claim" data-w="white">Offer white peace</button></div>
       </section></div></div>`;
+    this.el.querySelector('.tr-globe')?.appendChild(this.globe.el);
+    this.globe.draw();
   }
 }

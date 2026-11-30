@@ -13,7 +13,7 @@ import type { LawId, PoliticsPrivate } from './politics';
 import type { EventKey, PendingEvent } from './events';
 import type { Party } from './parties';
 import type { WarGoal } from './military';
-import type { Government, ResearchPrivate, TechId } from './research';
+import type { AutoLevel, Branch, Government, ResearchPrivate, TechId } from './research';
 import type { GameSettings } from './settings';
 import type { BuildingState, BuildingType } from './buildings';
 import type { Specialty } from './specialties';
@@ -143,7 +143,7 @@ export interface WarState {
   // a name, and a heading (degrees/day) the map uses to turn and draw them
   storms: { lon: number; lat: number; r: number; kind?: 'storm' | 'hurricane'; cat?: number; name?: string; vlon?: number; vlat?: number }[];
   /** trade agreements' routes: by sea, through canals, and by caravan over foreign land (for a fee on the goods' value) */
-  lanes: { a: number; b: number; path: number[]; raided: boolean; caravan?: number[]; canals?: number[]; fee?: number }[];
+  lanes: { a: number; b: number; path: number[]; raided: boolean; caravan?: number[]; canals?: number[]; fee?: number; /** the port province at each end, when the route starts at sea */ ends?: [number | null, number | null] }[];
 }
 
 /** Daily economy broadcast: world market plus every nation's public figures. */
@@ -230,6 +230,7 @@ export type Order =
   | { kind: 'cancel'; target: number; pact: Pact }
   | { kind: 'research'; tech: TechId }
   | { kind: 'research_queue'; tech: TechId; remove?: boolean } // line up (or take out) a technology after the current one
+  | { kind: 'research_auto'; on: boolean; weights?: Partial<Record<Branch, AutoLevel>> } // the free research adviser: on or off, and its priorities
   | { kind: 'build'; province: number; building: BuildingType }
   | { kind: 'road'; path: number[]; pts: [number, number][] }
   | { kind: 'repair'; province: number; building: BuildingType } // fix a building a hurricane damaged

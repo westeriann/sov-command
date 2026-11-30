@@ -1,7 +1,7 @@
 // The R&D window: the technology tree and the research queue.
 import {
   BRANCHES, BRANCH_NAMES, ERA_NAMES, MAX_RESEARCH_QUEUE, MAX_TIER, TECHS, TECH_BY_ID, pathCost, techCost, pathTo, prerequisites, ready,
-  type Branch, type Government, type Tech, type TechId,
+  AUTO_LEVELS, AUTO_QUEUE, autoPlan, type AutoLevel, type Branch, type Government, type ResearchAuto, type Tech, type TechId,
 } from '../../shared/research';
 import type { Game } from './game';
 import type { PropagandaMode } from '../../shared/society';
@@ -12,6 +12,8 @@ import { attr, effectLines, tip } from './tooltip';
 export interface ResearchActions {
   research(tech: TechId): void;
   queue(tech: TechId, remove?: boolean): void;
+  /** The free research adviser: on or off, and how much it favours each branch. */
+  auto(on: boolean, weights: ResearchAuto['weights']): void;
   government(g: Government): void;
   propaganda(mode: PropagandaMode, target?: number): void;
 }
@@ -61,6 +63,33 @@ export class ResearchPanel {
       for (const t of pathTo(TECH_BY_ID.get(id)!, have)) this.actions.queue(t.id);
     }
     else if (r === 'unqueue') this.actions.queue(id, true);
+    else if (r === 'auto' || r === 'auto-w') {
+      const cur = this.game.mine?.research?.auto ?? { on: false, weights: {} };
+      const weights = { ...cur.weights };
+      if (r === 'auto-w') weights[act.dataset.branch as Branch] = Number(act.dataset.level) as AutoLevel;
+      this.actions.auto(r === 'auto' ? !cur.on : cur.on, weights);
+    }
+  }
+
+  /** The research adviser: free for every leader; it picks by the priorities set here. */
+  private autoHtml() {
+    const r = this.game.mine?.research;
+    if (!r) return '';
+    const auto = r.auto ?? { on: false, weights: {} };
+    const lined = [...r.done, ...(r.current ? [r.current] : []), ...(r.queue ?? [])];
+    const next = autoPlan(lined, auto.weights, 4).map((id) => esc(TECH_BY_ID.get(id)?.name ?? id));
+    const rows = BRANCHES.map((b) => {
+      const w = auto.weights[b] ?? 2;
+      return `<div class="auto-row"><span>${esc(BRANCH_NAMES[b])}</span><div class="seg" role="group" aria-label="${esc(BRANCH_NAMES[b])} priority">${AUTO_LEVELS.map(([v, l]) =>
+        `<button type="button" data-r="auto-w" data-branch="${b}" data-level="${v}" aria-pressed="${w === v}">${l}</button>`).join('')}</div></div>`;
+    }).join('');
+    return `<details class="auto-research"${auto.on ? ' open' : ''}>
+      <summary><span class="label">RESEARCH ADVISER · FREE</span><b class="${auto.on ? 'up' : 'muted'}">${auto.on ? 'On' : 'Off'}</b></summary>
+      <p class="hint">Keeps something under way and ${AUTO_QUEUE} technologies lined up, cheapest first for the priority you give each branch (High comes up about twice as often as Normal; Off is never chosen). Anything you queue yourself is kept and goes first.</p>
+      <div class="actions-row"><button type="button" class="claim${auto.on ? '' : ' primary'}" data-r="auto">${auto.on ? 'Switch the adviser off' : 'Switch the adviser on'}</button></div>
+      <div class="auto-grid">${rows}</div>
+      <p class="hint">${next.length ? `It would pick next: ${next.join(' → ')}` : 'Nothing left it may pick: every branch is Off or finished.'}</p>
+    </details>`;
   }
 
   render() {
@@ -72,7 +101,7 @@ export class ResearchPanel {
     }
     const secsPerDay = 86_400 / this.game.speed;
     const rate = Math.max(0.1, r.rate);
-    const time = (days: number) => { const s = days * secsPerDay; return s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`; };
+    const time = (days: number) => { const s = days * secsPerDay; if (!Number.isFinite(s)) return 'paused'; return s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`; };
     const span = (pts: number) => { const d = pts / rate; return d < 400 ? `~${Math.ceil(d)} days` : `~${(d / 365).toFixed(1)} years`; };
     const tierCost = (tier: number) => techCost(tier, this.game.settings);
     const cur = r.current ? TECH_BY_ID.get(r.current) : undefined;
@@ -131,6 +160,7 @@ export class ResearchPanel {
           <div><span>Queue</span><b>${queue.length} / ${MAX_RESEARCH_QUEUE}</b><em>${queue.length ? `${queue.slice(0, 6).map((q, i) => `${i + 1}. ${esc(TECH_BY_ID.get(q)?.name ?? q)}`).join(' → ')}${queue.length > 6 ? ` → +${queue.length - 6} more` : ''} · ${span(pathCost(queue.map((q) => TECH_BY_ID.get(q)!).filter(Boolean), this.game.settings))}` : cur ? 'nothing lined up: research stops after this one' : 'line up technologies below'}</em></div>
           <div><span>Technologies</span><b>${r.done.length} / ${TECHS.length}</b><em>${era ? `reached era ${era}, ${esc(ERA_NAMES[era])}` : 'bonuses are permanent'} · the rest ${span(left)} at this rate</em></div>
         </div>
+        ${this.autoHtml()}
         <div class="chips tech-tabs" role="group" aria-label="Branches">${tabs}</div>
         <div class="tech-tree">${body}</div>
         <p class="hint">Government, the people, factions and propaganda are in <a href="#" class="go" data-go="module:politics">Politics</a> (O).</p>

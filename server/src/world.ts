@@ -38,8 +38,8 @@ import { MISSILE_SHIELD_KM, canalSite } from '../../shared/buildings.ts';
 import { ROAD, roadCost, roadDays } from '../../shared/roads.ts';
 import { buildSpeed, devLean, development, cityHubs, MILITARY_WORKS, nationDevelopment, popGrowthSpeed, recruitSpeed } from '../../shared/development.ts';
 import {
-  GOVERNMENTS, GOVERNMENT_INFO, MAX_RESEARCH_QUEUE, REFORM_COOLDOWN_DAYS, REFORM_DAYS, TECHS as TECHS_LIST, TECH_BY_ID, effectsOf, missing, ready, techCost,
-  type Effects, type Government, type ResearchPrivate, type TechId,
+  GOVERNMENTS, GOVERNMENT_INFO, MAX_RESEARCH_QUEUE, REFORM_COOLDOWN_DAYS, REFORM_DAYS, TECHS as TECHS_LIST, TECH_BY_ID, effectsOf, missing, ready, techCost, autoPick, AUTO_QUEUE, BRANCHES,
+  type Effects, type Government, type ResearchAuto, type ResearchPrivate, type TechId,
 } from '../../shared/research.ts';
 import {
   TRUCE_DAYS, CONTRACT_YEARS, ENVOY_COST, ENVOY_DAYS, MAX_BLOC, MAX_CONTRACTS, MAX_ENVOYS, MAX_OPEN_RESOLUTIONS, MAX_SPY_OPS, PACTS, PACT_INFO, RESOLUTION_TEXT, SPY_COST, SPY_DAYS, SPY_MISSIONS,
@@ -99,7 +99,7 @@ export interface NationState {
   reports?: string[]; // intelligence reports for the player
   spyOps?: { target: number; mission: SpyMission; day: number }[];
   intel?: Record<number, number>; // nation -> game day our view of its forces lasts until
-  tech: { current?: TechId; partial: Partial<Record<TechId, number>>; done: TechId[]; queue?: TechId[] };
+  tech: { current?: TechId; partial: Partial<Record<TechId, number>>; done: TechId[]; queue?: TechId[]; auto?: ResearchAuto };
   gov: { government: Government; reformUntil?: number; reformedAt?: number; nextElection?: number; oppositionUntil?: number };
   /** Domestic politics: political capital, laws in force, parliament's support and what it asks. */
   pol?: { capital: number; support: number; laws: LawId[]; demand?: Demand; nextDemand?: number; claims: number[]; goodwill: number; lastLaw?: number };
@@ -271,7 +271,7 @@ export class World {
     return this.diplomacy.partners('trade', nation).some((x) => this.specialties(x).own[sp]);
   }
   private stormy = new Set<number>();
-  lanes: { a: number; b: number; path: number[]; raided: boolean; caravan?: number[]; canals?: number[]; fee?: number }[] = [];
+  lanes: { a: number; b: number; path: number[]; raided: boolean; caravan?: number[]; canals?: number[]; fee?: number; ends?: [number | null, number | null] }[] = [];
   private plants = new Map<number, { share: number; thermal: number; coal: number; gas: number }>();
   nuked: number[] = [];
   private warDirty = false;
@@ -587,11 +587,37 @@ export class World {
     return share * 1000 * size * (1 + this.effects(n.id).research) * (n.policy.focus === 'research' ? 1.25 : 1);
   }
 
+  /**
+   * The free research adviser: something always under way, and the queue kept a few deep, picked by the
+   * leader's branch priorities. Technologies the leader queued by hand stay where they are.
+   */
+  private autoResearch(n: NationState) {
+    const auto = n.tech.auto;
+    if (!auto?.on) return;
+    const queue = n.tech.queue ?? (n.tech.queue = []);
+    let changed = false;
+    auto.added = (auto.added ?? []).filter((t) => queue.includes(t)); // forget picks that have started or gone
+    if (!n.tech.current) {
+      const known = new Set<string>(n.tech.done);
+      const next = queue.find((q) => { const x = TECH_BY_ID.get(q); return !!x && ready(x, known); }) ?? autoPick(known, auto.weights);
+      if (next) { n.tech.current = next; n.tech.queue = queue.filter((q) => q !== next); changed = true; }
+    }
+    const lined = new Set<string>([...n.tech.done, ...(n.tech.current ? [n.tech.current] : []), ...(n.tech.queue ?? [])]);
+    while ((n.tech.queue ?? []).length < AUTO_QUEUE) {
+      const t = autoPick(lined, auto.weights);
+      if (!t) break;
+      n.tech.queue!.push(t); lined.add(t); changed = true;
+      (auto.added ??= []).push(t);
+    }
+    if (changed) this.touch(n, false);
+  }
+
   private researchView(n: NationState): ResearchPrivate {
     return {
       current: n.tech.current, progress: Math.round(n.tech.current ? n.tech.partial[n.tech.current] ?? 0 : 0),
       rate: Math.round(this.researchRate(n) * 10) / 10, done: [...n.tech.done], queue: [...(n.tech.queue ?? [])], government: n.gov.government,
       reformUntil: n.gov.reformUntil, reformedAt: n.gov.reformedAt, nextElection: n.gov.nextElection, oppositionUntil: n.gov.oppositionUntil,
+      auto: n.tech.auto,
     };
   }
 
@@ -1246,6 +1272,20 @@ export class World {
         if (pre) return fail('not_allowed', `Research ${pre.name} first.`);
         n.tech.current = t.id; // progress on any other tech is kept for later
         n.tech.queue = (n.tech.queue ?? []).filter((q) => q !== t.id);
+        this.touch(n, false);
+        return ok;
+      }
+      case 'research_auto': {
+        const weights: ResearchAuto['weights'] = {};
+        for (const b of BRANCHES) {
+          const v = order.weights?.[b] ?? n.tech.auto?.weights[b];
+          if (v !== undefined && [0, 1, 2, 3].includes(v)) weights[b] = v;
+        }
+        // what the adviser lined up itself is planned again by the new priorities; picks made by hand stay
+        const mine = new Set(n.tech.auto?.added ?? []);
+        n.tech.queue = (n.tech.queue ?? []).filter((q) => !mine.has(q));
+        n.tech.auto = { on: !!order.on, weights, added: [] };
+        if (n.tech.auto.on) this.autoResearch(n);
         this.touch(n, false);
         return ok;
       }
@@ -2229,6 +2269,21 @@ export class World {
   routeFee(a: number, b: number) { return this.routeBetween(a, b)?.fee ?? 0; }
 
   /** The sea zone off a nation's main port (nearest its capital), if it has a coast. */
+  /** The nation's own coastal province on this sea zone that its ships sail from (a port first, then nearest the capital). */
+  private portOn(id: number, zone: number): number | null {
+    const m = this.military;
+    if (m.provinces.get(zone)?.kind !== 'sea') return null;
+    const cap = m.provinces.get(this.defs.get(id)?.capital ?? -1)?.label;
+    let best: number | null = null, bestD = Infinity;
+    for (const q of m.provinces.get(zone)!.adj) {
+      const p = m.provinces.get(q);
+      if (!p || p.kind !== 'land' || p.owner !== id) continue;
+      const d = (m.built(p.id, 'port') ? 0 : 1) * 1e6 + (cap ? distanceKm(cap, p.label) : 0);
+      if (d < bestD) { bestD = d; best = p.id; }
+    }
+    return best;
+  }
+
   private portZone(id: number) {
     const m = this.military;
     const cap = m.provinces.get(this.defs.get(id)?.capital ?? -1)?.label;
@@ -2259,7 +2314,10 @@ export class World {
       const seaZones = r.path.filter((z) => m.provinces.get(z)?.kind === 'sea');
       if (!seaZones.length && !r.caravan.length) continue; // neighbours trading over their own land
       const raided = seaZones.some((z) => [...(fleets.get(z) ?? [])].some((x) => m.atWar(x, t.a) || m.atWar(x, t.b)));
-      lanes.push({ a: t.a, b: t.b, path: r.path, raided, caravan: r.caravan, canals: r.canals, fee: r.fee });
+      // the ports the ships sail from and to, so the lane is drawn from coast to coast, not from mid-sea
+      const lo = Math.min(t.a, t.b), hi = Math.max(t.a, t.b);
+      const ends: [number | null, number | null] = [this.portOn(lo, r.path[0]), this.portOn(hi, r.path[r.path.length - 1])];
+      lanes.push({ a: t.a, b: t.b, path: r.path, raided, caravan: r.caravan, canals: r.canals, fee: r.fee, ends });
     }
     if (this.market.day % 30 === 0) this.routeCache.clear(); // ports, coasts and canals change hands
     this.lanes = lanes;
@@ -2941,6 +2999,7 @@ export class World {
           this.touch(n, human);
         } else n.tech.partial[cur] = p;
       } else if (n.controller === 'ai' || n.autopilot) n.tech.current = this.brain.pickResearch(n);
+      if (n.tech.auto?.on && n.controller === 'human' && !n.autopilot) this.autoResearch(n);
       // vassals pay tribute
       const lord = this.diplomacy.overlords.get(n.id);
       if (lord !== undefined) {

@@ -48,7 +48,7 @@ export class Presence {
   private render() {
     const w = this.game.war, me = this.game.mine?.id;
     const at = (id: number) => this.pol.provinces.get(id)?.label;
-    const lanes = (w.lanes ?? []).map((l) => ({
+    const lanes = this.routedLanes ? [] : (w.lanes ?? []).map((l) => ({
       type: 'Feature' as const,
       properties: { raided: l.raided, mine: l.a === me || l.b === me },
       geometry: { type: 'LineString' as const, coordinates: l.path.map(at).filter((p): p is [number, number] => !!p) },
@@ -163,21 +163,21 @@ export class Presence {
         continue;
       }
       // an ordinary storm: a dense core and a few ragged masses round it, each a different cloud
-      features.push({ type: 'Feature', properties: { km: s.r * 1.7, img: `cloud-${k % 3}`, rot: (k * 83) % 360, part: 'core' }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } });
+      features.push({ type: 'Feature', properties: { km: s.r * 1.7, img: `cloud-${k % 3}`, rot: (k * 83) % 360, part: 'core', seed: k * 5 + 0.5 }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } });
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2 + k, d = s.r * 0.55;
         features.push({
-          type: 'Feature', properties: { km: s.r * (0.7 + ((i * 37 + k) % 10) / 30), img: `cloud-${(i + k + 1) % 3}`, rot: (i * 97 + k * 31) % 360, part: 'edge' },
+          type: 'Feature', properties: { km: s.r * (0.7 + ((i * 37 + k) % 10) / 30), img: `cloud-${(i + k + 1) % 3}`, rot: (i * 97 + k * 31) % 360, part: 'edge', seed: k * 5 + i + 1.5 },
           geometry: { type: 'Point', coordinates: [s.lon + ((d / 111) * Math.cos(a)) / cos, s.lat + (d / 111) * Math.sin(a)] },
         });
       }
     }
     for (const [key, m] of this.labels) if (!seen.has(key)) { m.remove(); this.labels.delete(key); }
-    this.clouds = features.map((f) => ({ lon: (f.geometry as GeoJSON.Point).coordinates[0], lat: (f.geometry as GeoJSON.Point).coordinates[1], ...(f.properties as { km: number; img: string; rot: number; part: string }) }));
+    this.clouds = features.map((f) => ({ lon: (f.geometry as GeoJSON.Point).coordinates[0], lat: (f.geometry as GeoJSON.Point).coordinates[1], ...(f.properties as { km: number; img: string; rot: number; part: string; seed?: number }) }));
   }
 
   /** What the 3D layer draws: cloud sheets, rain under storm cores, and the current lightning. */
-  clouds: { lon: number; lat: number; km: number; img: string; rot: number; part: string }[] = [];
+  clouds: { lon: number; lat: number; km: number; img: string; rot: number; part: string; seed?: number }[] = [];
   flashes: { lon: number; lat: number; km: number }[] = [];
   get rainFrame() { return this.frame; }
 

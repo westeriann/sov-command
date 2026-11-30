@@ -9,18 +9,34 @@
 import type { GeoJSONSource, Map as MLMap } from 'maplibre-gl';
 import type { Game } from './game';
 import type { Political } from './political';
-
-type Pt = [number, number];
-const GW = 1024, GH = 512; // the sea grid: about 40 km a cell
+import { LaneRouter, dist, type Pt, type RouterMap, type Stretch } from './lane-router';
 
 export class Shipping {
-  private sea: Uint8Array; // 1 = open water, 2 = water next to land
-  private paths = new Map<string, Pt[]>();
+  /** The lanes are worked out in a worker (or, failing that, here) and drawn as they come back. */
+  private worker: Worker | null = null;
+  private local: LaneRouter | null = null;
+  private pending = new Set<string>();
+  private redraw = 0;
   private lanes: { key: string; pts: Pt[]; len: number[]; raided: boolean; mine: boolean; land?: boolean }[] = [];
   private start = performance.now();
 
-  constructor(private map: MLMap, private game: Game, private pol: Political) {
-    this.sea = this.seaGrid();
+  constructor(private map: MLMap, private game: Game, pol: Political) {
+    const routerMap: RouterMap = {
+      width: pol.width, height: pol.height, grid: pol.grid.slice(),
+      provinces: [...pol.provinces.values()].map((p) => ({ id: p.id, kind: p.kind === 'sea' ? 'sea' : 'land', adj: p.adj, label: p.label as Pt })),
+    };
+    try {
+      this.worker = new Worker(new URL('./lane-worker.ts', import.meta.url), { type: 'module' });
+      this.worker.onmessage = (e: MessageEvent<{ t: 'routed'; key: string; st: Stretch[] }>) => {
+        this.pending.delete(e.data.key);
+        this.stretchCache.set(e.data.key, e.data.st);
+        if (!this.redraw) this.redraw = requestAnimationFrame(() => { this.redraw = 0; this.lanesKey = ''; this.update(); });
+      };
+      this.worker.onerror = () => { this.worker = null; this.local = new LaneRouter(routerMap); this.pending.clear(); this.lanesKey = ''; this.update(); };
+      this.worker.postMessage({ t: 'init', map: routerMap }, [routerMap.grid.buffer]);
+    } catch {
+      this.local = new LaneRouter(routerMap);
+    }
     map.addImage('merchant', shipIcon(), { pixelRatio: 2 });
     map.addImage('caravan', caravanIcon(), { pixelRatio: 2 });
     map.addSource('ships', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -58,61 +74,28 @@ export class Shipping {
     window.setInterval(() => this.sail(), 200);
   }
 
-  /** A route in stretches: sea zone to sea zone (and through canals) by water, the rest overland. */
-  private stretches(path: number[], canals: Set<number>): { pts: Pt[]; land: boolean }[] {
-    const water = (id: number) => this.pol.provinces.get(id)?.kind === 'sea' || canals.has(id);
-    const out: { pts: Pt[]; land: boolean }[] = [];
-    let run: number[] = [path[0]], runLand: boolean | null = null;
-    const flush = () => {
-      if (run.length < 2 || runLand === null) return;
-      if (runLand) {
-        const pts = run.map((id) => this.pol.provinces.get(id)?.label).filter((p): p is Pt => !!p);
-        out.push({ pts: smooth(continuous(pts)), land: true });
-      } else {
-        // between two sea zones the ships find their way on the sea grid; into and out of a canal, straight
-        const pts: Pt[] = [];
-        for (let i = 1; i < run.length; i++) {
-          const a = this.pol.provinces.get(run[i - 1])?.label, b = this.pol.provinces.get(run[i])?.label;
-          if (!a || !b) continue;
-          const seg = this.pol.provinces.get(run[i - 1])?.kind === 'sea' && this.pol.provinces.get(run[i])?.kind === 'sea' ? this.hop(run[i - 1], run[i], a, b) : [a, b];
-          pts.push(...(pts.length ? seg.slice(1) : seg));
-        }
-        out.push({ pts: smooth(simplify(continuous(pts))), land: false });
-      }
-    };
-    for (let i = 1; i < path.length; i++) {
-      const land = !(water(path[i - 1]) && water(path[i]));
-      if (runLand !== null && land !== runLand) { flush(); run = [path[i - 1]]; }
-      runLand = land;
-      run.push(path[i]);
-    }
-    flush();
-    return out;
-  }
-
-  /** The routed line for each of the game's lanes (worked out once per lane, then kept). */
-  lineFor(path: number[]): Pt[] {
-    const key = path.join(',');
-    let line = this.paths.get(key);
-    if (!line) {
-      const stops = path.map((id) => this.pol.provinces.get(id)?.label).filter((p): p is Pt => !!p);
-      line = [stops[0]];
-      for (let i = 1; i < stops.length; i++) line.push(...this.hop(path[i - 1], path[i], stops[i - 1], stops[i]).slice(1));
-      line = smooth(simplify(continuous(line)));
-      this.paths.set(key, line);
-    }
-    return line;
-  }
-
   private lanesKey = '';
+  private stretchCache = new Map<string, Stretch[]>();
   private update() {
     const me = this.game.mine?.id;
     // only when the lanes changed: re-sending ~20,000 points every game tick made the map stutter at speed
-    const key = `${me}|${(this.game.war.lanes ?? []).map((l) => `${l.a}-${l.b}-${l.raided ? 1 : 0}-${l.path.length}`).join(',')}`;
+    const key = `${me}|${(this.game.war.lanes ?? []).map((l) => `${l.a}-${l.b}-${l.raided ? 1 : 0}-${l.path.join('.')}-${l.ends?.join('.') ?? ''}`).join(',')}`;
     if (key === this.lanesKey) return;
     this.lanesKey = key;
-    // each lane in stretches: by sea (and canal) or over land (by caravan)
-    this.lanes = (this.game.war.lanes ?? []).flatMap((l) => this.stretches(l.path, new Set(l.canals ?? [])).map((st, i) => {
+    // each lane in stretches: by sea (and canal) or over land (by caravan); new ones go to the worker
+    const all = this.game.war.lanes ?? [];
+    const keyOf = (l: (typeof all)[number]) => `${l.path.join('.')}|${(l.canals ?? []).join('.')}|${l.ends?.join('.') ?? ''}`;
+    const live = new Set<string>(), jobs: { key: string; path: number[]; canals: number[]; ends?: [number | null, number | null] }[] = [];
+    for (const l of all) {
+      const k = keyOf(l);
+      live.add(k);
+      if (this.stretchCache.has(k) || this.pending.has(k)) continue;
+      if (this.local) this.stretchCache.set(k, this.local.stretches(l.path, new Set(l.canals ?? []), l.ends));
+      else { this.pending.add(k); jobs.push({ key: k, path: l.path, canals: l.canals ?? [], ends: l.ends }); }
+    }
+    if (jobs.length) this.worker?.postMessage({ t: 'route', jobs });
+    for (const k of this.stretchCache.keys()) if (!live.has(k)) this.stretchCache.delete(k);
+    this.lanes = all.flatMap((l) => (this.stretchCache.get(keyOf(l)) ?? []).map((st, i) => {
       const len = [0];
       for (let k = 1; k < st.pts.length; k++) len.push(len[k - 1] + dist(st.pts[k - 1], st.pts[k]));
       return { key: `${l.a}-${l.b}-${i}`, pts: st.pts, len, raided: l.raided, mine: l.a === me || l.b === me, land: st.land };
@@ -152,218 +135,9 @@ export class Shipping {
     (this.map.getSource('ships') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
   }
 
-  // ---- routing through water ----
-  private seaGrid() {
-    const g = new Uint8Array(GW * GH), pol = this.pol;
-    for (let y = 0; y < GH; y++) {
-      const lat = 90 - ((y + 0.5) / GH) * 180;
-      for (let x = 0; x < GW; x++) {
-        const lon = ((x + 0.5) / GW) * 360 - 180;
-        const p = pol.provinceAt(lat, lon);
-        g[y * GW + x] = !p || p.kind === 'sea' ? 1 : 0;
-      }
-    }
-    // water touching land costs more: ships keep a little off the coast
-    const out = g.slice();
-    for (let y = 1; y < GH - 1; y++) for (let x = 0; x < GW; x++) {
-      const i = y * GW + x;
-      if (!g[i]) continue;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (!g[(y + dy) * GW + ((x + dx + GW) % GW)]) { out[i] = 2; break; }
-    }
-    return out;
-  }
 
-  private cell(p: Pt): [number, number] {
-    return [Math.floor(((p[0] + 180) / 360) * GW) % GW, Math.min(GH - 1, Math.max(0, Math.floor(((90 - p[1]) / 180) * GH)))];
-  }
-
-  /** One leg between two sea zones, found once and shared by every lane that uses it. */
-  private hops = new Map<string, Pt[]>();
-  private hop(za: number, zb: number, a: Pt, b: Pt): Pt[] {
-    const key = `${za}>${zb}`;
-    let h = this.hops.get(key);
-    if (!h) {
-      const back = this.hops.get(`${zb}>${za}`);
-      h = back ? [...back].reverse() : this.route(a, b);
-      this.hops.set(key, h);
-    }
-    return h.map((p) => [p[0], p[1]] as Pt);
-  }
-
-  // search memory, kept between searches; a stamp marks which cells this search has touched
-  private cost = new Float32Array(GW * GH);
-  private prev = new Int32Array(GW * GH);
-  private seen = new Uint32Array(GW * GH);
-  private stamp = 0;
-
-  /** The cheapest way by water from a to b on the sea grid (A*), as lon/lat points. */
-  private route(a: Pt, b: Pt): Pt[] {
-    const [ax, ay] = this.nearestSea(this.cell(a)), [bx, by] = this.nearestSea(this.cell(b));
-    const start = ay * GW + ax, goal = by * GW + bx;
-    const cost = this.cost, prev = this.prev, seen = this.seen, stamp = ++this.stamp;
-    const costOf = (i: number) => (seen[i] === stamp ? cost[i] : Infinity);
-    const h = (i: number) => { const x = i % GW, y = (i / GW) | 0; const dx = Math.min(Math.abs(x - bx), GW - Math.abs(x - bx)); return Math.hypot(dx, y - by); };
-    const heap = new Heap();
-    cost[start] = 0; prev[start] = -1; seen[start] = stamp; heap.push(start, h(start));
-    let steps = 0;
-    while (heap.size && steps++ < 400_000) {
-      const i = heap.pop();
-      if (i === goal) break;
-      const x = i % GW, y = (i / GW) | 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        if (!dx && !dy) continue;
-        const ny = y + dy;
-        if (ny < 0 || ny >= GH) continue;
-        const j = ny * GW + ((x + dx + GW) % GW);
-        if (!this.sea[j]) continue;
-        // never slip diagonally between two land cells (that is how lanes cut across isthmuses)
-        if (dx && dy && !(this.sea[y * GW + ((x + dx + GW) % GW)] && this.sea[ny * GW + x])) continue;
-        const c = cost[i] + (dx && dy ? 1.414 : 1) * (this.sea[j] === 2 ? 2.2 : 1);
-        if (c < costOf(j)) { cost[j] = c; prev[j] = i; seen[j] = stamp; heap.push(j, c + h(j)); }
-      }
-    }
-    // no way found on the coarse grid: a strait too narrow for it. Look again on the full province map.
-    if (seen[goal] !== stamp || (prev[goal] < 0 && goal !== start)) return this.fineRoute(a, b, 80) ?? this.fineRoute(a, b, 260) ?? [a, b];
-    const cells: number[] = [];
-    for (let i = goal; i >= 0; i = prev[i]) { cells.push(i); if (i === start) break; }
-    cells.reverse();
-    const pts: Pt[] = cells.map((i) => [((i % GW) + 0.5) / GW * 360 - 180, 90 - (((i / GW) | 0) + 0.5) / GH * 180]);
-    // keep longitudes continuous across the date line
-    for (let k = 1; k < pts.length; k++) { while (pts[k][0] - pts[k - 1][0] > 180) pts[k][0] -= 360; while (pts[k][0] - pts[k - 1][0] < -180) pts[k][0] += 360; }
-    return pts;
-  }
-
-  /**
-   * The way by water on the full-resolution province map (about 10 km a pixel), searched only in a box
-   * round the two ends (margin in pixels): finds the narrow straits the coarse grid cannot see.
-   */
-  private fineRoute(a: Pt, b: Pt, margin: number): Pt[] | null {
-    const pol = this.pol, W = pol.width, H = pol.height;
-    if (!W || !H) return null;
-    const px = (p: Pt): [number, number] => [Math.floor(((p[0] + 180) / 360) * W) % W, Math.min(H - 1, Math.max(0, Math.floor(((90 - p[1]) / 180) * H)))];
-    let [ax, ay] = px(a), [bx, by] = px(b);
-    if (Math.abs(ax - bx) > W / 2) { if (ax < bx) ax += W; else bx += W; } // the short way round the date line
-    const x0 = Math.min(ax, bx) - margin, y0 = Math.max(0, Math.min(ay, by) - margin);
-    const bw = Math.min(W, Math.abs(ax - bx) + 2 * margin + 1), bh = Math.min(H - y0, Math.abs(ay - by) + 2 * margin + 1);
-    if (bw * bh > 1_600_000) return null;
-    const water = (x: number, y: number) => pol.provinces.get(pol.grid[(y + y0) * W + (((x + x0) % W) + W) % W])?.kind === 'sea';
-    const n = bw * bh, cost = new Float32Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1);
-    // start and goal: the nearest water to each end, inside the box
-    const near = (cx: number, cy: number) => {
-      for (let r = 0; r < 40; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-        const x = cx - x0 + dx, y = cy - y0 + dy;
-        if (x >= 0 && y >= 0 && x < bw && y < bh && water(x, y)) return y * bw + x;
-      }
-      return -1;
-    };
-    const start = near(ax, ay), goal = near(bx, by);
-    if (start < 0 || goal < 0) return null;
-    const gx = goal % bw, gy = (goal / bw) | 0;
-    const heap = new Heap();
-    cost[start] = 0; heap.push(start, 0);
-    let steps = 0;
-    while (heap.size && steps++ < 2_000_000) {
-      const i = heap.pop();
-      if (i === goal) break;
-      const x = i % bw, y = (i / bw) | 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        if (!dx && !dy) continue;
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= bw || ny >= bh || !water(nx, ny)) continue;
-        if (dx && dy && !(water(x + dx, y) && water(x, y + dy))) continue; // never slip diagonally between two pieces of land
-        const j = ny * bw + nx, c = cost[i] + (dx && dy ? 1.414 : 1);
-        if (c < cost[j]) { cost[j] = c; prev[j] = i; heap.push(j, c + Math.hypot(nx - gx, ny - gy)); }
-      }
-    }
-    if (prev[goal] < 0 && goal !== start) return null;
-    const cells: number[] = [];
-    for (let i = goal; i >= 0; i = prev[i]) { cells.push(i); if (i === start) break; }
-    cells.reverse();
-    // every few pixels is plenty once smoothed
-    const pts: Pt[] = cells.filter((_, k) => k % 4 === 0 || k === cells.length - 1).map((i) => {
-      const x = (i % bw) + x0, y = ((i / bw) | 0) + y0;
-      return [((x + 0.5) / W) * 360 - 180, 90 - ((y + 0.5) / H) * 180] as Pt;
-    });
-    for (let k = 1; k < pts.length; k++) { while (pts[k][0] - pts[k - 1][0] > 180) pts[k][0] -= 360; while (pts[k][0] - pts[k - 1][0] < -180) pts[k][0] += 360; }
-    return [a, ...pts, b];
-  }
-
-  private nearestSea([x, y]: [number, number]): [number, number] {
-    if (this.sea[y * GW + x]) return [x, y];
-    for (let r = 1; r < 30; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-      const ny = y + dy;
-      if (ny < 0 || ny >= GH) continue;
-      const nx = (x + dx + GW) % GW;
-      if (this.sea[ny * GW + nx]) return [nx, ny];
-    }
-    return [x, y];
-  }
 }
 
-class Heap {
-  private items: number[] = [];
-  private keys: number[] = [];
-  get size() { return this.items.length; }
-  push(item: number, key: number) {
-    const it = this.items, ks = this.keys;
-    it.push(item); ks.push(key);
-    let i = it.length - 1;
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (ks[p] <= ks[i]) break;
-      [it[p], it[i]] = [it[i], it[p]]; [ks[p], ks[i]] = [ks[i], ks[p]];
-      i = p;
-    }
-  }
-  pop() {
-    const it = this.items, ks = this.keys, top = it[0];
-    const li = it.pop()!, lk = ks.pop()!;
-    if (it.length) {
-      it[0] = li; ks[0] = lk;
-      let i = 0;
-      for (;;) {
-        const l = 2 * i + 1, r = l + 1;
-        let m = i;
-        if (l < it.length && ks[l] < ks[m]) m = l;
-        if (r < it.length && ks[r] < ks[m]) m = r;
-        if (m === i) break;
-        [it[m], it[i]] = [it[i], it[m]]; [ks[m], ks[i]] = [ks[i], ks[m]];
-        i = m;
-      }
-    }
-    return top;
-  }
-}
-
-const dist = (a: Pt, b: Pt) => Math.hypot((b[0] - a[0]) * Math.cos(((a[1] + b[1]) / 2) * (Math.PI / 180)), b[1] - a[1]);
-
-/** Drop grid points that lie nearly on the line between their neighbours. */
-function simplify(pts: Pt[]) {
-  if (pts.length < 3) return pts;
-  const out: Pt[] = [pts[0]];
-  for (let i = 1; i < pts.length - 1; i++) {
-    const a = out[out.length - 1], b = pts[i], c = pts[i + 1];
-    const cross = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
-    if (cross > 0.08 || dist(a, b) > 6) out.push(b);
-  }
-  out.push(pts[pts.length - 1]);
-  return out;
-}
-
-/** Gentle curves through the points (Chaikin), as a ship's track would run. */
-function smooth(pts: Pt[]) {
-  let line = pts;
-  for (let k = 0; k < 3 && line.length > 2; k++) {
-    const next: Pt[] = [line[0]];
-    for (let i = 0; i < line.length - 1; i++) {
-      const [a, b] = [line[i], line[i + 1]];
-      next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25], [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
-    }
-    next.push(line[line.length - 1]);
-    line = next;
-  }
-  return line;
-}
 
 /** A merchant ship seen from above: a pale hull with a dark deck line and a small wake. */
 function shipIcon(): ImageData {
@@ -391,12 +165,3 @@ function caravanIcon(): ImageData {
   return g.getImageData(0, 0, W, H);
 }
 
-/** Keep longitudes continuous along a whole line (each leg is, but where two legs meet one may be a full turn of the globe off). */
-function continuous(pts: Pt[]) {
-  const out = pts.map((p) => [p[0], p[1]] as Pt);
-  for (let k = 1; k < out.length; k++) {
-    while (out[k][0] - out[k - 1][0] > 180) out[k][0] -= 360;
-    while (out[k][0] - out[k - 1][0] < -180) out[k][0] += 360;
-  }
-  return out;
-}

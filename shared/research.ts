@@ -62,6 +62,47 @@ const sentence = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
 export const TECHS: Tech[] = TECH_DEFS.map((d) => ({ ...d, text: sentence([effectText(d.effects).join(', '), d.unlock ?? ''].filter(Boolean).join('; ')) || 'No bonus' }));
 export const TECH_BY_ID = new Map<string, Tech>(TECHS.map((t) => [t.id, t]));
 
+// ---- the research adviser: free, for every leader, picking by the priorities you set ----
+
+/** How much the adviser favours a branch: 0 never, 1 low, 2 normal, 3 high. */
+export type AutoLevel = 0 | 1 | 2 | 3;
+export const AUTO_LEVELS: [AutoLevel, string][] = [[0, 'Off'], [1, 'Low'], [2, 'Normal'], [3, 'High']];
+export interface ResearchAuto { on: boolean; weights: Partial<Record<Branch, AutoLevel>>; /** what the adviser itself lined up (re-planned when priorities change) */ added?: TechId[] }
+/** How many technologies the adviser keeps lined up after the current one. */
+export const AUTO_QUEUE = 3;
+const AUTO_MUL: Record<AutoLevel, number> = { 0: 0, 1: 0.45, 2: 1, 3: 2.4 };
+/** How many technologies need each one (directly): opening more of the tree is worth a little. */
+const LEADS_TO = new Map<string, number>();
+for (const t of TECHS) for (const id of t.needs) LEADS_TO.set(id, (LEADS_TO.get(id) ?? 0) + 1);
+
+/**
+ * The adviser's next pick: of the technologies whose prerequisites are known (or lined up), the cheapest
+ * for its branch's priority, a little in favour of ones that open more of the tree. Branches set to Off
+ * are never chosen. Undefined when nothing is left that it may pick.
+ */
+export function autoPick(have: Set<string>, weights: ResearchAuto['weights'], skip: Set<string> = have): TechId | undefined {
+  let best: TechId | undefined, score = Infinity;
+  for (const t of TECHS) {
+    if (skip.has(t.id) || have.has(t.id) || !ready(t, have)) continue;
+    const m = AUTO_MUL[weights[t.branch] ?? 2];
+    if (!m) continue;
+    const s = (TIER_COST[t.tier] / m) / (1 + 0.06 * (LEADS_TO.get(t.id) ?? 0));
+    if (s < score) { score = s; best = t.id; }
+  }
+  return best;
+}
+
+/** The adviser's next few picks, in order, starting from what is known and lined up. */
+export function autoPlan(known: Iterable<string>, weights: ResearchAuto['weights'], n: number): TechId[] {
+  const have = new Set<string>(known), out: TechId[] = [];
+  for (let i = 0; i < n; i++) {
+    const t = autoPick(have, weights);
+    if (!t) break;
+    out.push(t); have.add(t);
+  }
+  return out;
+}
+
 /** The technologies a technology needs. */
 export function prerequisites(t: Tech): Tech[] {
   return t.needs.map((id) => TECH_BY_ID.get(id)!).filter(Boolean);
@@ -116,6 +157,8 @@ export interface ResearchPrivate {
   reformedAt?: number; // game day of the last reform
   nextElection?: number; // game day (democracies)
   oppositionUntil?: number; // game day: lost an election, no wars of choice until then
+  /** The research adviser, when you have switched it on (or set its priorities). */
+  auto?: ResearchAuto;
 }
 
 /** Sum effects of a government and a set of techs. */
