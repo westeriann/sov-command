@@ -1,4 +1,5 @@
 import { Capitals } from './capitals';
+import { EVENTS } from '../../shared/events';
 import { TradeMenu } from './trade-menu';
 import { allDev } from './dev';
 import { BranchWindow } from './research-tree';
@@ -371,6 +372,7 @@ let soundRef: Sound | null = null;
   const warRoom = new WarRoom(hudRoot, game, pol, (order) => conn.send({ t: 'order', order }));
   const eventDialog = new EventDialog(hudRoot, game, pol, (order) => conn.send({ t: 'order', order }));
   eventDialog.onShow = () => sound.play('alert');
+  eventDialog.onWaiting = (key) => { sound.play('alert'); hud.toast(`A decision awaits: ${EVENTS[key]?.title ?? 'an event'} · click the alert icon at the top`); };
   const music = new MusicPlayer(hudRoot, ASSET_BASE, () => hudRoot.querySelector('[data-act="music"]'));
   musicRef = music;
   const manual = new Manual(hudRoot, { go: (target) => go(target) });

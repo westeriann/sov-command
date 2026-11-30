@@ -33,7 +33,7 @@ import { GOV_LIBERTY, PROPAGANDA_COST, type Faction, type Ideology, type Propaga
 import { specialtyBonus, specialtyOf, SPECIALTIES, type Specialty, type SpecialtyBonus } from '../../shared/specialties.ts';
 import { BUILDINGS, BUILDING_TYPES, MIN_RESOURCE, buildGoods, buildingOutput, FACTORY_GROWTH, MAX_CONSTRUCTION, MAX_FACTORIES, POWER_FUEL, POWER_SHARE, REPAIR_COST_SHARE, REPAIR_TIME_SHARE, type BuildingType } from '../../shared/buildings.ts';
 import { ASAT_COST, GENERAL_COST, MISSILE_COST, MISSILE_DAMAGE, MISSILE_RANGE, SATELLITE_COST, UNITS_PER_GENERAL, UNIT_TECH, WARHEAD_COST, distanceKm } from '../../shared/military.ts';
-import { routeValue, tradeRoute, type TradeRoute } from '../../shared/trade-route.ts';
+import { CANAL_TOLL_AGREEMENT, routeValue, tradeRoute, type TradeRoute } from '../../shared/trade-route.ts';
 import { MISSILE_SHIELD_KM, canalSite } from '../../shared/buildings.ts';
 import { ROAD, roadCost, roadDays } from '../../shared/roads.ts';
 import { buildSpeed, devLean, development, cityHubs, MILITARY_WORKS, nationDevelopment, popGrowthSpeed, recruitSpeed } from '../../shared/development.ts';
@@ -118,6 +118,9 @@ export interface NationState {
   autonomy?: number[]; // provinces granted autonomy
   advisers?: AdviserArea[]; // single player: what the advisers handle
   adviserLog?: string[];
+  /** Canal tolls earned this game year ($bn), and in the last full year. */
+  tolls?: number;
+  tollsLast?: number;
 }
 
 export interface WorldOptions {
@@ -790,6 +793,7 @@ export class World {
       autonomy: n.autonomy,
       pause: this.pauseState(n.id),
       advisers: { areas: n.advisers ?? [], log: (n.adviserLog ?? []).slice(0, 20), available: !!this.opts.singlePlayer },
+      tolls: n.tolls || n.tollsLast ? { year: Math.round((n.tolls ?? 0) * 100) / 100, last: Math.round((n.tollsLast ?? 0) * 100) / 100 } : undefined,
       reports: (n.reports ?? []).slice(0, 12), spyOps: n.spyOps?.length ?? 0,
     };
   }
@@ -3441,7 +3445,7 @@ export class World {
     if (chained && !n.event) { delete n.flags![chained[0]]; this.raiseEvent(n, chained[0] as EventKey, day); }
     if (n.mods?.length && day % 30 === 0) n.mods = n.mods.filter((m) => m.until > day);
     if (!n.event && day >= (n.nextEvent ??= day + 30 + (n.id % 40))) {
-      n.nextEvent = day + (human ? 35 : 75) + Math.floor(this.rand() * 35); // events move the pillars most: often enough to matter
+      n.nextEvent = day + (human ? 50 : 75) + Math.floor(this.rand() * 40); // events move the pillars most: often enough to matter
       const key = this.pickEvent(n, day);
       if (key) this.raiseEvent(n, key, day);
     }
@@ -3737,6 +3741,34 @@ export class World {
       b.econ.stock[c.good] += got;
       b.econ.treasury -= pay * (1 + fee);
       s.econ.treasury += pay;
+      this.payTolls(c.seller, c.buyer, pay);
+    }
+    if (day % 365 === 0) for (const n of this.nations.values()) if (n.tolls || n.tollsLast) { n.tollsLast = n.tolls ?? 0; n.tolls = 0; }
+    // trade agreements through someone else's canal: its owner earns a small yearly toll, the partners share the cost
+    for (const t of d.treaties) {
+      if (t.kind !== 'trade') continue;
+      const r = this.routeBetween(t.a, t.b);
+      if (!r?.tolls.length || this.routeBlocked(t.a, t.b)) continue;
+      const A = this.nations.get(t.a), B = this.nations.get(t.b);
+      if (!A || !B) continue;
+      const each = (Math.min(A.econ.gdp, B.econ.gdp) * CANAL_TOLL_AGREEMENT) / 365;
+      for (const toll of r.tolls) {
+        const owner = this.nations.get(toll.owner);
+        if (!owner || owner.annexedBy) continue;
+        A.econ.treasury -= each / 2; B.econ.treasury -= each / 2;
+        owner.econ.treasury += each;
+        owner.tolls = (owner.tolls ?? 0) + each;
+      }
+    }
+  }
+
+  /** The canal owners on the way take their cut of a sale (the buyer has already paid it in the fee). */
+  private payTolls(seller: number, buyer: number, value: number) {
+    for (const t of this.routeBetween(seller, buyer)?.tolls ?? []) {
+      const owner = this.nations.get(t.owner);
+      if (!owner || owner.annexedBy) continue;
+      owner.econ.treasury += value * t.share;
+      owner.tolls = (owner.tolls ?? 0) + value * t.share;
     }
   }
 
@@ -3870,6 +3902,7 @@ export class World {
       const fee = this.routeFee(seller.id, buyer.id); // freight by sea and caravans over foreign land: the buyer pays the carriers
       seller.econ.stock[deal.good] -= q; buyer.econ.stock[deal.good] += q;
       buyer.econ.treasury -= pay * (1 + fee); seller.econ.treasury += pay;
+      this.payTolls(seller.id, buyer.id, pay);
       this.event('diplomacy', from.id, `The ${this.defs.get(seller.id)!.name} sells the ${this.defs.get(buyer.id)!.name} ${Math.round(q).toLocaleString('en-US')} ${COMMODITY_INFO[deal.good].unit} of ${COMMODITY_INFO[deal.good].name.toLowerCase()} for $${pay.toFixed(1)}bn${fee ? `, plus $${(pay * fee).toFixed(2)}bn for freight${this.routeBetween(seller.id, buyer.id)?.caravan.length ? ' and caravans' : ''}` : ''}.`);
       this.touch(seller, false); this.touch(buyer, false);
     } else if (deal.kind === 'contract') {

@@ -3,6 +3,7 @@
 // urgent news (war on you, losses, strikes, revolts) in red and its own alarm;
 // and small alert icons in the command bar for standing problems that need
 // attention (at war, nothing being researched, blackouts, debt...).
+import { EVENTS } from '../../shared/events';
 import { CRISES } from '../../shared/endgame';
 import type { WorldEvent } from '../../shared/protocol';
 import type { Game } from './game';
@@ -208,7 +209,7 @@ export class Notices {
     const broken = Object.entries(this.game.war.buildings).filter(([p]) => this.pol.provinces.get(Number(p))?.nation === mine.id)
       .flatMap(([, l]) => l).filter((b) => b.damaged && b.repair === undefined).length;
     if (broken) out.push({ id: 'repair', icon: 'unrest', level: 'bad', open: 'economy', tip: tip(`${broken} building${broken > 1 ? 's' : ''} damaged by storms`, ['Out of action until repaired', 'bad'], 'Repair them from the province panel (click the province)') });
-    if (mine.event) out.push({ id: 'event', icon: 'decision', level: 'bad', open: 'event:', tip: tip('A decision is waiting', `${mine.event.key.replace(/_/g, ' ')}: choose how to answer`, 'Unanswered, the first option is taken after 30 days', 'Click to decide') });
+    if (mine.event) out.push({ id: 'event', icon: 'decision', level: 'bad', open: 'event:', tip: tip('A decision is waiting', `${EVENTS[mine.event.key]?.title ?? mine.event.key.replace(/_/g, ' ')}: choose how to answer`, 'Unanswered, the first option is taken after 30 days', 'Click to decide') });
     const m = mine.mil;
     if (m?.queue.length && (m.equipment ?? 0) < (m.equipmentNeed ?? 0) * 3) out.push({ id: 'kit', icon: 'kit', level: 'bad', open: 'army', tip: tip(`Equipment running out: ${m.equipment ?? 0} in store`, [`The production line needs ${m.equipmentNeed} a day; arsenals and factories make ${m.equipmentRate}`, 'bad'], 'Raise the military budget, build factories, secure metals') });
     // vital supplies that may not be on the top bar

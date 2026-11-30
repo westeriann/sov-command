@@ -1073,7 +1073,14 @@ export class Hud {
     // producers only where there is something to produce (none of the resource: not offered at all)
     const has = (t: BuildingType) => !BUILDINGS[t].needs || ((p.res as Record<string, number> | undefined)?.[BUILDINGS[t].needs!] ?? 0) >= MIN_RESOURCE;
     const missing = BUILDING_TYPES.filter((t) => !list.some((b) => b.type === t) && (!BUILDINGS[t].coastal || coastal) && has(t) && siteFits(t, p, (q) => this.pol.provinces.get(q)));
+    // a canal: how many trade routes sail through it, and what the tolls bring in
+    const canalDone = list.some((b) => b.type === 'canal' && b.progress >= 1);
+    const through = canalDone ? (g.war.lanes ?? []).filter((l) => l.canals?.includes(p.id)).length : 0;
+    const tolls = g.mine?.tolls;
+    const canalLine = canalDone
+      ? `<p class="hint">Canal: ${through} trade route${through === 1 ? '' : 's'} sail through.${mine ? ` Your canals' tolls: <b class="up">$${(tolls?.year ?? 0).toFixed(2)}bn</b> this year${tolls?.last ? `, $${tolls.last.toFixed(2)}bn last year` : ''}.` : ''}</p>` : '';
     return `<span class="label">BUILDINGS</span>
+      ${canalLine}
       ${nuked ? '<p class="hint down">Struck by a nuclear weapon: a third of its people are gone.</p>' : ''}
       ${list.length ? `<div class="bars">${list.map((b) => b.damaged
         ? `<span class="down">${BUILDINGS[b.type].name}</span><div class="bar dmg"><i style="width:${Math.round((b.repair ?? 0) * 100)}%"></i></div><span class="mono down">${b.repair !== undefined ? `fixing ${Math.round(b.repair * 100)}%` : 'damaged'}</span>`

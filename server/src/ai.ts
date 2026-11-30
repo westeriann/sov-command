@@ -26,7 +26,7 @@ const LAW_TASTE: Record<Personality, LawId[]> = {
   idealist: ['press_freedom', 'research_grants', 'green_energy', 'free_trade', 'infrastructure_act'],
 };
 import { TECHS, TIER_COST, ready, type Branch, type TechId } from '../../shared/research.ts';
-import { BUILDINGS, MIN_RESOURCE, type BuildingType } from '../../shared/buildings.ts';
+import { BUILDINGS, MIN_RESOURCE, canalSite, type BuildingType } from '../../shared/buildings.ts';
 import type { Commodity } from '../../shared/economy.ts';
 
 /** The building that produces each good. */
@@ -709,7 +709,14 @@ export class AiBrain {
     const coastal = own.filter((p) => p.adj.some((q) => m.provinces.get(q)?.kind === 'sea'));
     const r = this.random();
     let pick: [number, BuildingType] | undefined;
-    if (atWar || (r < 0.3 && n.personality !== 'trader')) {
+    // a canal where foreign trade already crosses our land by caravan: ships would come through, and pay us tolls
+    if (!atWar && n.econ.treasury > BUILDINGS.canal.cost * 1.5 && this.random() < (n.personality === 'trader' ? 0.5 : 0.25)) {
+      const crossing = new Map<number, number>();
+      for (const l of w.lanes) for (const p of l.caravan ?? []) if (m.provinces.get(p)?.owner === me) crossing.set(p, (crossing.get(p) ?? 0) + 1);
+      const best = [...crossing.entries()].filter(([p, k]) => k >= 2 && !has(p, 'canal') && canalSite(m.provinces.get(p)!, (q) => m.provinces.get(q))).sort((a, b) => b[1] - a[1])[0];
+      if (best) pick = [best[0], 'canal'];
+    }
+    if (!pick && (atWar || (r < 0.3 && n.personality !== 'trader'))) {
       const p = border.sort((a, b) => b.pop - a.pop).find((x) => !has(x.id, 'fort'));
       if (p) pick = [p.id, 'fort'];
     }

@@ -36,7 +36,7 @@ export const BUILDINGS: Record<BuildingType, BuildingSpec> = {
   air_defense: { name: 'Air defense site', cost: 4, days: 35, text: 'Halves enemy air power here, wears down raiders, may intercept missiles', goods: { metals: 0.7, rare_earths: 0.3 } },
   factory: { name: 'Factory complex', cost: 8, days: 60, text: '+0.08% growth a year (up to 10), +1.5 equipment a day; needs metals and electricity', goods: { metals: 0.8, timber: 0.2 } },
   port: { name: 'Naval port', cost: 5, days: 45, text: 'A supply hub for armies; needs a coast', coastal: true, goods: { metals: 0.5, timber: 0.5 } },
-  canal: { name: 'Canal', cost: 30, days: 320, text: 'Joins the two waters on either side: ships sail through, so trade routes need no caravan here', coastal: true, site: 'canal', goods: { metals: 0.5, timber: 0.2, coal: 0.3 } },
+  canal: { name: 'Canal', cost: 30, days: 320, text: 'Joins the two waters on either side: ships sail through, so trade routes need no caravan here, and other nations\' goods passing through pay you a toll', coastal: true, site: 'canal', goods: { metals: 0.5, timber: 0.2, coal: 0.3 } },
   airbase: { name: 'Air base', cost: 4, days: 30, text: 'Wings based here fly 30% farther', goods: { metals: 0.5, oil: 0.5 } },
   depot: { name: 'Supply depot', cost: 3, days: 25, text: 'A supply hub: armies within 3 provinces beyond your own land stay supplied', goods: { metals: 0.6, timber: 0.4 } },
   coal_plant: { name: 'Coal power station', cost: 5, days: 50, text: 'Electricity for 5% of the economy; burns coal', goods: { metals: 0.7, coal: 0.3 } },

@@ -20,6 +20,10 @@ export const MAX_CARAVAN_FEE = 0.12;
 /** Freight by sea: a share of the goods' value per 1,000 km sailed, and the most it can come to. */
 export const FREIGHT_PER_1000KM = 0.003;
 export const MAX_FREIGHT = 0.06;
+/** A canal's owner charges a toll on goods passing through it: a share of their value per canal. */
+export const CANAL_TOLL = 0.01;
+/** On a trade agreement through a canal, the owner earns this share of the smaller partner's GDP a year (the traders split it). */
+export const CANAL_TOLL_AGREEMENT = 0.001;
 
 /** How much a trade agreement is worth by the length of its route: 1.3 between near neighbours, down to 0.5 half a world apart. */
 export const routeValue = (km: number) => Math.max(0.5, Math.min(1.3, 1.4 - km / 20_000));
@@ -44,6 +48,10 @@ export interface TradeRoute {
   caravanFee: number;
   /** Freight by sea, as a share. */
   freight: number;
+  /** Canal tolls, as a share of the goods' value: each canal's owner and its cut. */
+  tolls: { owner: number; canal: number; share: number }[];
+  /** All the tolls together, as a share. */
+  toll: number;
   /** Length of the route, and of its sea part, km. */
   km: number;
   seaKm: number;
@@ -127,5 +135,8 @@ export function tradeRoute(w: RouteWorld, a: number, b: number): TradeRoute | nu
   }
   const caravanFee = Math.min(MAX_CARAVAN_FEE, caravan.length * CARAVAN_FEE);
   const freight = Math.min(MAX_FREIGHT, (sea / 1000) * FREIGHT_PER_1000KM);
-  return { path, caravan, canals, caravanFee, freight, fee: caravanFee + freight, km: Math.round(total), seaKm: Math.round(sea) };
+  // each foreign canal's owner takes its toll (the traders' own canals are free to them)
+  const tolls = canals.map((id) => ({ owner: w.get(id)!.owner!, canal: id, share: CANAL_TOLL })).filter((t) => t.owner !== undefined);
+  const toll = tolls.reduce((s, t) => s + t.share, 0);
+  return { path, caravan, canals, caravanFee, freight, tolls, toll, fee: caravanFee + freight + toll, km: Math.round(total), seaKm: Math.round(sea) };
 }

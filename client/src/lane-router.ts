@@ -123,7 +123,8 @@ export class LaneRouter {
   private seaPath(a: Pt, b: Pt, zones: number[]): Pt[] {
     const ring = (set: Set<number>) => { const out = new Set(set); for (const id of set) for (const q of this.pol.provinces.get(id)?.adj ?? []) if (this.pol.provinces.get(q)?.kind === 'sea') out.add(q); return out; };
     const near = ring(new Set(zones));
-    const r = this.leg(a, b, near) ?? this.leg(a, b, ring(near)) ?? this.leg(a, b, null);
+    // a strait the coarse grid cannot see: the detailed map nearby; an open search only if it does not wander far
+    const r = this.leg(a, b, near) ?? this.leg(a, b, ring(near)) ?? this.fineOnly(a, b) ?? this.direct(a, b, this.leg(a, b, null));
     if (r) return r;
     if (zones.length <= 2) return this.fine(a, b);
     const m = zones.length >> 1, mid = this.pol.provinces.get(zones[m])?.label as Pt | undefined;
@@ -143,6 +144,25 @@ export class LaneRouter {
     }
     const h = this.legs.get(key)!;
     return h && h.map((p) => [p[0], p[1]] as Pt);
+  }
+
+  /** A route kept only if it is not a long detour (more than 2.5 times the direct distance and 600 km more). */
+  private direct(a: Pt, b: Pt, r: Pt[] | null): Pt[] | null {
+    if (!r) return null;
+    const km = (p: Pt, q: Pt) => dist(p, q) * 111;
+    let L = 0;
+    for (let i = 1; i < r.length; i++) L += km(r[i - 1], r[i]);
+    const D = km(a, b);
+    return L > D * 2.5 && L - D > 600 ? null : r;
+  }
+
+  /** The detailed map near the two ends, or null when it finds no way (or the box is too big). */
+  private fineOnly(a: Pt, b: Pt): Pt[] | null {
+    const key = `${a.join()}>${b.join()}`;
+    if (this.fines.has(key)) return this.fines.get(key)!.map((p) => [p[0], p[1]] as Pt);
+    const h = this.fineRoute(a, b, 60);
+    if (h) this.fines.set(key, h);
+    return h;
   }
 
   /** A short hop on the full province map, for straits the coarse grid cannot see (kept, like the legs). */

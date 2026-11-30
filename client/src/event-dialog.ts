@@ -15,6 +15,8 @@ export class EventDialog {
   onShow: () => void = () => {};
   /** You answered: a different sound from the one that announced it. */
   onChoose: () => void = () => {};
+  /** A decision arrived but was not shown (at speed, or a window is open): say so quietly. */
+  onWaiting: (key: string) => void = () => {};
 
   constructor(root: HTMLElement, private game: Game, private pol: Political, private order: (o: Order) => void) {
     this.el = document.createElement('div');
@@ -34,7 +36,12 @@ export class EventDialog {
       const ev = this.game.mine?.event;
       const id = ev ? `${ev.key}:${ev.day}` : '';
       if (!ev) { this.el.hidden = true; this.shownFor = ''; return; }
-      if (id !== this.shownFor && !document.body.classList.contains('menu-open')) { this.shownFor = id; this.open(); }
+      if (id === this.shownFor || document.body.classList.contains('menu-open')) return;
+      this.shownFor = id;
+      // at speed, or while a full window is open, it waits by the alert icon instead of jumping in front of you
+      const x = Number(document.querySelector<HTMLElement>('.speed-ctl [data-act="speed"][aria-pressed="true"]')?.dataset.x ?? 1);
+      if (x >= 5 || document.body.classList.contains('screen-open')) { this.onWaiting(ev.key); return; }
+      this.open();
     });
   }
 

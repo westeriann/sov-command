@@ -122,6 +122,8 @@ export interface NationPrivate extends NationPublic {
   autonomy?: number[]; // provinces we have granted autonomy
   pause?: { votes: number; needed: number; mine: boolean; paused: boolean }; // the pause vote of a shared world
   advisers?: { areas: AdviserArea[]; log: string[]; available: boolean }; // single player
+  /** Canal tolls earned ($bn): this game year so far, and the last full year. */
+  tolls?: { year: number; last: number };
 }
 
 /** Front lines and wars are public knowledge. */

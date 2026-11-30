@@ -106,6 +106,7 @@ export class TradeMenu {
       const lines: [string, 'good' | 'bad'][] = [];
       if (r.freight) lines.push([`Freight +${(r.freight * 100).toFixed(1)}% (${r.seaKm.toLocaleString('en-US')} km by sea)`, 'bad']);
       if (r.caravanFee) lines.push([`Caravans +${(r.caravanFee * 100).toFixed(1)}% (${r.caravan.length} foreign province${r.caravan.length > 1 ? 's' : ''})`, 'bad']);
+      for (const t of r.tolls) lines.push([`Canal toll +${(t.share * 100).toFixed(1)}% to the ${this.pol.nations.get(t.owner)?.short ?? 'owner'} (${this.pol.provinces.get(t.canal)?.name ?? 'canal'})`, 'bad']);
       if (!r.fee) lines.push(['No freight: over our own land and theirs', 'good']);
       const t2 = tip(`${r.km.toLocaleString('en-US')} km ${way}${r.canals.length ? `, through ${r.canals.length} canal${r.canals.length > 1 ? 's' : ''}` : ''}`, ...lines,
         r.fee ? [`The buyer pays $${extra.toFixed(2)}bn more on this amount${this.sell ? ' (they do)' : ' (you do)'}`, this.sell ? 'good' : 'bad'] : 'Nothing extra to pay',

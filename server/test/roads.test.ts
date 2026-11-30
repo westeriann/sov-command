@@ -89,8 +89,8 @@ test('producers: a farm needs farmland, takes goods from stock (buying what is s
   assert.ok((n.econ.built?.food ?? 0) > 0, 'the farm grows food for the nation');
 });
 
-test('trade routes: by sea where they can, by caravan over foreign land for a fee, through a canal for free', async () => {
-  const { tradeRoute, CARAVAN_FEE } = await import('../../shared/trade-route.ts');
+test('trade routes: by sea where they can, by caravan over foreign land for a fee, through a canal for its toll', async () => {
+  const { tradeRoute, CARAVAN_FEE, CANAL_TOLL } = await import('../../shared/trade-route.ts');
   // sea 10 | land 1 (nation A) - land 2 (nation C) - land 3 (nation C) - land 4 (nation B) | sea 11
   const P = new Map<number, { id: number; kind: 'land' | 'sea'; adj: number[]; owner?: number; label: [number, number] }>([
     [10, { id: 10, kind: 'sea', adj: [1], label: [0, 0] }],
@@ -111,5 +111,11 @@ test('trade routes: by sea where they can, by caravan over foreign land for a fe
   const c = tradeRoute(world, 1, 2)!;
   assert.equal(c.caravanFee, 0, 'canals let ships through');
   assert.deepEqual(c.canals, [2, 3]);
+  assert.deepEqual(c.tolls.map((t) => [t.owner, t.canal]), [[3, 2], [3, 3]], 'the canals\' owner takes a toll at each');
+  assert.ok(Math.abs(c.toll - 2 * CANAL_TOLL) < 1e-9 && Math.abs(c.fee - c.freight - c.toll) < 1e-9, 'the toll is part of the fee');
+  // the traders' own canal costs them nothing
+  P.get(2)!.owner = 1; P.get(3)!.owner = 1;
+  assert.equal(tradeRoute(world, 1, 2)!.toll, 0, 'no toll through your own land');
+  P.get(2)!.owner = 3; P.get(3)!.owner = 3;
   assert.equal(tradeRoute({ ...world, canal: () => false, closed: (o: number) => o === 3 }, 1, 2), null, 'land of a nation at war is closed');
 });
