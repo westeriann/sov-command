@@ -2,19 +2,22 @@
 // instead of a server. Same messages, no network.
 import type { ClientMsg, ServerMsg } from '../../../shared/protocol';
 import type { NewGame } from '../../../shared/settings';
-import type { Scenario } from '../../../shared/scenario';
+import type { RawWorld, Scenario } from '../../../shared/scenario';
+import type { GeoCollection } from '../../../shared/planet-gen';
 import type { Game } from '../game';
 import { Connection } from '../net';
 
 /** Start the world in its worker; it answers with the scenario it was made with (if any). */
-export function startWorld(base: string): Promise<{ worker: Worker; scenario: Scenario | null }> {
+/** A planet the worker built from a scenario's painting: what the page needs to draw it. */
+export interface BuiltPlanet { raw: RawWorld; width: number; height: number; grid: Uint16Array; biome: Uint8Array; elev: Int16Array; temp: Int8Array; moist: Uint8Array; seed: number; fills: GeoCollection; borders: GeoCollection }
+export function startWorld(base: string): Promise<{ worker: Worker; scenario: Scenario | null; planet?: BuiltPlanet }> {
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
   installApi(worker);
   return new Promise((resolve, reject) => {
     const onReady = (e: MessageEvent) => {
       if (e.data?.t !== 'ready') return;
       worker.removeEventListener('message', onReady);
-      resolve({ worker, scenario: (e.data.scenario as Scenario | null) ?? null });
+      resolve({ worker, scenario: (e.data.scenario as Scenario | null) ?? null, planet: e.data.planet as BuiltPlanet | undefined });
     };
     worker.addEventListener('message', onReady);
     worker.addEventListener('error', (e) => reject(e));

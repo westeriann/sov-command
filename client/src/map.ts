@@ -4,6 +4,7 @@ import { paintNight, sunDir } from './sun';
 import type { Feature, FeatureCollection } from 'geojson';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { ASSET_BASE, OFFLINE, bin } from './config';
+import { customPlanet } from './planet-assets';
 import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 
 // The map's background worker must ship with the build (dev serves it from node_modules).
@@ -31,6 +32,7 @@ if (OFFLINE) {
 /** Relief tiles for the 3D map, if this world has them (worlds made before relief existed do not). */
 const RELIEF_TILES = OFFLINE ? 'packdem://{z}/{x}/{y}' : `${ASSET_BASE}world/dem/{z}/{x}/{y}.png`;
 async function hasRelief() {
+  if (customPlanet) return true; // a painted planet: its relief is drawn on request
   try {
     const r = await fetch(OFFLINE ? `${ASSET_BASE}world/dem-index.json` : `${ASSET_BASE}world/dem/0/0/0.png`, { method: OFFLINE ? 'GET' : 'HEAD' });
     return r.ok && !(r.headers.get('content-type') ?? '').includes('text/html');
@@ -193,14 +195,14 @@ export class GameMap {
       sources: {
         planet: {
           type: 'raster',
-          tiles: [OFFLINE ? 'pack://{z}/{x}/{y}' : `${ASSET_BASE}world/tiles/{z}/{x}/{y}.jpg`],
+          tiles: [customPlanet ? 'gen://{z}/{x}/{y}' : OFFLINE ? 'pack://{z}/{x}/{y}' : `${ASSET_BASE}world/tiles/{z}/{x}/{y}.jpg`],
           tileSize: 256,
           maxzoom: max,
-          attribution: 'Terrain photography: NASA Earth Observatory, Blue Marble',
+          attribution: customPlanet ? 'A planet painted in the scenario editor' : 'Terrain photography: NASA Earth Observatory, Blue Marble',
         },
         graticule: { type: 'geojson', data: graticule() },
-        borders: { type: 'geojson', data: `${ASSET_BASE}world/borders.geojson`, tolerance: 0.2 },
-        rivers: { type: 'geojson', data: `${ASSET_BASE}world/rivers.geojson`, tolerance: 0.2 },
+        borders: { type: 'geojson', data: (customPlanet?.borders as never) ?? `${ASSET_BASE}world/borders.geojson`, tolerance: 0.2 },
+        rivers: { type: 'geojson', data: (customPlanet?.rivers as never) ?? `${ASSET_BASE}world/rivers.geojson`, tolerance: 0.2 },
       },
       layers: [
         // under the photo: deep-ocean blue, so the poles (beyond the map tiles) and any tile still
@@ -352,8 +354,9 @@ export class GameMap {
 
   private async enableRelief() {
     if (!(await hasRelief())) return;
-    this.map.addSource('relief', { type: 'raster-dem', tiles: [RELIEF_TILES], tileSize: 256, maxzoom: 6, encoding: 'terrarium' });
-    this.map.addSource('relief-shade', { type: 'raster-dem', tiles: [RELIEF_TILES], tileSize: 256, maxzoom: 6, encoding: 'terrarium' });
+    const relief = customPlanet ? 'gendem://{z}/{x}/{y}' : RELIEF_TILES;
+    this.map.addSource('relief', { type: 'raster-dem', tiles: [relief], tileSize: 256, maxzoom: 6, encoding: 'terrarium' });
+    this.map.addSource('relief-shade', { type: 'raster-dem', tiles: [relief], tileSize: 256, maxzoom: 6, encoding: 'terrarium' });
     this.map.addLayer({
       id: 'hillshade', type: 'hillshade', source: 'relief-shade',
       paint: {
@@ -564,7 +567,7 @@ export class GameMap {
    */
   private addFills() {
     if (this.map.getSource('fills')) return;
-    this.map.addSource('fills', { type: 'geojson', data: `${ASSET_BASE}world/fills.geojson`, promoteId: 'p', tolerance: 0.15 });
+    this.map.addSource('fills', { type: 'geojson', data: (customPlanet?.fills as never) ?? `${ASSET_BASE}world/fills.geojson`, promoteId: 'p', tolerance: 0.15 });
     this.map.addLayer({
       id: 'province-fill', type: 'fill', source: 'fills',
       paint: { 'fill-color': ['coalesce', ['feature-state', 'c'], 'rgba(0,0,0,0)'] as never, 'fill-opacity': 0, 'fill-antialias': true },
@@ -718,7 +721,7 @@ export class GameMap {
   /** Land changed hands: redraw national borders from current ownership. */
   async refreshBorders() {
     if (!this.borderData) {
-      try { this.borderData = await (await fetch(`${ASSET_BASE}world/borders.geojson`)).json(); } catch { return; }
+      try { this.borderData = (customPlanet?.borders as never) ?? await (await fetch(`${ASSET_BASE}world/borders.geojson`)).json(); } catch { return; }
     }
     let changed = false;
     for (const f of this.borderData!.features) {

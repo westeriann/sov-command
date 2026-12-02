@@ -63,7 +63,7 @@ export class Political {
 
   /** Load the map; a transform (a scenario's changes) applies to the world file before it is read. */
   static async load(base = '/world', transform?: (data: { provinces: Province[]; nations: Nation[] }) => { provinces: Province[]; nations: Nation[] }): Promise<Political> {
-    let [data, buf] = await Promise.all([
+    const [data, buf] = await Promise.all([
       fetch(`${base}/provinces.json`).then((r) => {
         if (!r.ok) throw new Error(`provinces.json: HTTP ${r.status}. Run the province generator.`);
         return r.json() as Promise<{ provinces: Province[]; nations: Nation[] }>;
@@ -73,8 +73,15 @@ export class Political {
         return r.arrayBuffer();
       }),
     ]);
+    const p = Political.fromData(transform ? transform(data) : data);
+    p.decode(buf);
+    return p;
+  }
+
+  /** The map from its world file (already read) and, for a planet built in the game, its province grid. */
+  static fromData(data: { provinces: Province[]; nations: Nation[] }, grid?: { grid: Uint16Array; width: number; height: number }): Political {
     const p = new Political();
-    if (transform) data = transform(data);
+    if (grid) Object.assign(p, grid);
     for (const pr of data.provinces) {
       p.provinces.set(pr.id, pr);
       if (pr.nation) p.original.set(pr.id, pr.nation);
@@ -85,7 +92,6 @@ export class Political {
       }
     }
     for (const n of data.nations) p.nations.set(n.id, n);
-    p.decode(buf);
     return p;
   }
 

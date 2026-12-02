@@ -73,3 +73,32 @@ test('scenario files: read back, refused when not one; random nations look like 
   assert.match(n.name, /Port Elm$/);
   assert.match(n.color, /^#[0-9a-f]{6}$/);
 });
+
+test('a painted planet: stored and read back exactly, built the same every time, and a world runs on it', async () => {
+  const { PAINT_W, PAINT_H, brush, decodeHeights, encodeHeights, generatePlanet, openOcean, tracePlanet } = await import('../../shared/planet-gen.ts');
+  // two islands painted on open sea
+  const h = openOcean();
+  brush(h, 200, 150, 25, 'land'); brush(h, 210, 150, 8, 'mountain');
+  brush(h, 450, 200, 18, 'land');
+  const stored = await encodeHeights(h);
+  assert.ok(stored.length < 60_000, `small enough to keep (${stored.length} characters)`);
+  assert.deepEqual(await decodeHeights(stored, PAINT_W * PAINT_H), h, 'read back exactly');
+  const a = generatePlanet(h, 5, 4), b = generatePlanet(h, 5, 4);
+  assert.equal(a.raw.provinces.length, b.raw.provinces.length);
+  assert.deepEqual(a.grid, b.grid, 'the same painting and seed always give the same planet');
+  const land = a.raw.provinces.filter((p) => p.kind === 'land');
+  assert.ok(land.length > 20 && land.every((p) => p.nation !== undefined), 'land in provinces, every one in a nation');
+  assert.ok(land.some((p) => p.city), 'cities');
+  assert.equal(a.raw.nations.length, 4);
+  for (const p of a.raw.provinces) for (const q of p.adj) assert.ok(a.raw.provinces.find((x) => x.id === q)!.adj.includes(p.id), 'neighbours both ways');
+  const { fills, borders } = tracePlanet(a);
+  assert.equal(fills.features.length, land.length, 'an outline for every land province');
+  assert.ok(borders.features.some((f) => f.properties.k === 2), 'coasts');
+  // a scenario on it: a province changes hands, and the world runs
+  const sc: Scenario = { ...emptyScenario('Islands'), owners: { [land.find((p) => !p.city && p.nation === 1)!.id]: 2 } };
+  const { seed, nations, provinces } = nationDefsFrom(applyScenario(a.raw, sc));
+  const w = new World(openDb(':memory:'), seed, nations, { speed: 8640, startGame: Date.UTC(2026, 0, 1), aiBudgetPerTick: 20, autopilotAfterMs: 1e12, releaseAfterMs: 1e12, scenario: sc }, provinces);
+  let t = Date.now();
+  for (let d = 0; d < 10; d++) { t += DAY / 8640; w.tick(t); }
+  assert.ok([...w.nations.values()].every((n) => n.econ.gdp > 0), 'every nation has an economy');
+});

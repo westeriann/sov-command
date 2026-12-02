@@ -368,7 +368,7 @@ export class MainMenu {
         ${single ? `<section><span class="label">SCENARIO</span>
           <div class="ng-cards">
             <button type="button" class="ng-card${this.scenarioName ? '' : ' on'}" data-m="scenario" data-name="" aria-pressed="${!this.scenarioName}"><b>The planet as it is</b><span>Every nation as the world was generated.</span></button>
-            ${listScenarios().map((s) => `<button type="button" class="ng-card${this.scenarioName === s.name ? ' on' : ''}" data-m="scenario" data-name="${esc(s.name)}" aria-pressed="${this.scenarioName === s.name}"><b>${esc(s.name)}</b><span>${esc((s.description ?? '').slice(0, 140) || `${s.nations.length} nations changed · ${Object.keys(s.owners).length} provinces moved · ${s.events.length} events`)}</span></button>`).join('')}
+            ${listScenarios().map((s) => `<button type="button" class="ng-card${this.scenarioName === s.name ? ' on' : ''}" data-m="scenario" data-name="${esc(s.name)}" aria-pressed="${this.scenarioName === s.name}"><b>${esc(s.name)}</b><span>${esc((s.description ?? '').slice(0, 140) || `${s.planet ? 'A planet of its own · ' : ''}${s.nations.length} nations changed · ${Object.keys(s.owners).length} provinces moved · ${s.events.length} events`)}</span></button>`).join('')}
             ${this.a.editor ? '<button type="button" class="ng-card" data-m="editor"><b>+ Make one</b><span>Open the scenario editor.</span></button>' : ''}
           </div>
         </section>` : ''}

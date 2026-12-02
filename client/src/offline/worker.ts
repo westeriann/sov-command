@@ -5,6 +5,7 @@ import type { ChatChannel, ClientMsg, ServerMsg } from '../../../shared/protocol
 import { getMeta, setMeta } from '../../../server/src/schema';
 import { World, nationDefsFrom } from '../../../server/src/world';
 import { applyScenario, registerScenario, type RawWorld, type Scenario } from '../../../shared/scenario';
+import { decodeHeights, generatePlanet, tracePlanet, type GeneratedPlanet } from '../../../shared/planet-gen';
 import { MemoryDB } from './memdb';
 import { maxSpeed, normalizeSettings, type NewGame } from '../../../shared/settings';
 import { migrate } from '../../../server/src/schema';
@@ -86,27 +87,36 @@ async function save() {
 
 // ---- start -------------------------------------------------------------------------
 async function start(base: string) {
-  const raw = await (await fetch(`${base}world/provinces.json`)).json();
+  // a new game from the create-game screen: its choices apply to the world about to be made
+  let next: NewGame | undefined;
+  try { next = JSON.parse((await get('new-game')) ?? 'null') ?? undefined; } catch { next = undefined; }
+  if (next) await store(null, 'new-game');
+  let saved = await load();
+  // the scenario: the new game's, or the one the saved world was made with
+  let scenario: Scenario | undefined;
+  try { scenario = next ? next.scenario : JSON.parse(JSON.parse(saved ?? '{}').meta?.scenario || 'null') ?? undefined; } catch { scenario = undefined; }
+  // a planet of the player's own painting is built here, from its heights; otherwise the generated one is read
+  let planet: { gen: GeneratedPlanet; traced: ReturnType<typeof tracePlanet> } | undefined;
+  let raw: RawWorld;
+  if (scenario?.planet) {
+    const p = scenario.planet;
+    const gen = generatePlanet(await decodeHeights(p.heights, p.w * p.h), p.seed, p.nations);
+    planet = { gen, traced: tracePlanet(gen) };
+    raw = gen.raw;
+  } else raw = await (await fetch(`${base}world/provinces.json`)).json();
   // a save made on a different map (the planet was regenerated) cannot continue: start fresh
   // where every province sits, folded into one number: any change to the map's shapes changes it
   const shape = (raw.provinces as { label: [number, number] }[]).reduce((h, p) => (Math.imul(h, 31) + Math.round(p.label[0] * 100) * 7 + Math.round(p.label[1] * 100)) >>> 0, 7);
   const stamp = `${raw.seed}:${raw.provinces.length}:${raw.nations.length}:${shape}`;
-  let saved = await load();
   restarted = false;
   if (saved && JSON.parse(saved).meta?.mapStamp !== stamp) { saved = undefined; restarted = true; }
   db = new MemoryDB(saved);
   migrate(db);
   setMeta(db, 'mapStamp', stamp);
-  // a new game from the create-game screen: its choices apply to the world about to be made
-  let next: NewGame | undefined;
-  try { next = JSON.parse((await get('new-game')) ?? 'null') ?? undefined; } catch { next = undefined; }
-  if (next) await store(null, 'new-game');
   if ((await get('ironman-next')) === '1') { setMeta(db, 'ironman', '1'); await store(null, 'ironman-next'); } // older builds' new game
   if (next?.ironman) setMeta(db, 'ironman', '1');
   // a scenario: kept with the world (a save always plays as it began), and applied to the map before it is made
   if (next) setMeta(db, 'scenario', next.scenario ? JSON.stringify(next.scenario) : '');
-  let scenario: Scenario | undefined;
-  try { scenario = JSON.parse(getMeta(db, 'scenario') || 'null') ?? undefined; } catch { scenario = undefined; }
   registerScenario(scenario);
   const { seed, nations, provinces } = nationDefsFrom(applyScenario(raw as RawWorld, scenario));
   // the world waits while the tab is closed: pick the clock up where it stopped
@@ -147,7 +157,12 @@ async function start(base: string) {
   if (lead !== undefined && !world.nationOf(ME.id)) world.claim(ME, Number(lead));
   setInterval(() => { if (paused !== null) return; try { world.tick(); } catch (e) { console.error('tick failed', e); } }, 1000);
   setInterval(() => void save(), 20_000);
-  postMessage({ t: 'ready', scenario: scenario ?? null });
+  // the page draws the same planet: its grids and outlines go over (moved, not copied)
+  if (planet) {
+    const g = planet.gen;
+    postMessage({ t: 'ready', scenario: scenario ?? null, planet: { raw: g.raw, width: g.width, height: g.height, grid: g.grid, biome: g.biome, elev: g.elev, temp: g.temp, moist: g.moist, seed: scenario!.planet!.seed, fills: planet.traced.fills, borders: planet.traced.borders } },
+      [g.grid.buffer, g.biome.buffer, g.elev.buffer, g.temp.buffer, g.moist.buffer] as never);
+  } else postMessage({ t: 'ready', scenario: scenario ?? null });
 }
 
 // ---- messages from the game interface ----------------------------------------------------

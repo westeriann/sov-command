@@ -12,6 +12,7 @@ import { EVENTS } from './events';
 import { MORE_EVENTS, fxLines, type DataEvent, type Fx } from './events-more';
 import type { Personality } from './protocol';
 import type { Government } from './research';
+import type { PlanetSpec } from './planet-gen';
 
 /** A nation as the scenario has it. Fields left out keep the planet's (or the game's usual) value. */
 export interface ScenarioNation {
@@ -56,12 +57,14 @@ export interface Scenario {
   events: ScenarioEvent[];
   /** The nation the player leads (else chosen on the map). */
   play?: number;
+  /** A planet of the player's own painting (else the generated one). Province and nation ids above refer to it. */
+  planet?: PlanetSpec;
 }
 
 export const emptyScenario = (name = 'My scenario'): Scenario => ({ v: 1, name, owners: {}, nations: [], events: [] });
 
 /** The generated world file (provinces.json), as far as a scenario touches it. */
-export interface RawProvince { id: number; kind: 'land' | 'sea'; nation?: number; parent?: number; city?: boolean; pop?: number; area: number; adj: number[]; name: string; label: [number, number] }
+export interface RawProvince { id: number; kind: 'land' | 'sea'; nation?: number; parent?: number; city?: boolean; pop?: number; area: number; adj: number[]; name: string; label: [number, number]; terrain?: string }
 export interface RawNation { id: number; name: string; short: string; color: string; capital: number; label_province?: number; provinces: number; area: number; pop: number; neighbours: number[] }
 export interface RawWorld { seed: number; provinces: RawProvince[]; nations: RawNation[]; [k: string]: unknown }
 
@@ -171,5 +174,6 @@ export function parseScenario(text: string): Scenario | string {
   const s = x as Partial<Scenario>;
   if (!s || typeof s !== 'object' || s.v !== 1 || typeof s.name !== 'string') return 'That file is not a scenario made by this game.';
   return { v: 1, name: s.name.slice(0, 60), description: typeof s.description === 'string' ? s.description.slice(0, 2000) : undefined, year: typeof s.year === 'number' ? s.year : undefined,
-    owners: s.owners && typeof s.owners === 'object' ? s.owners : {}, nations: Array.isArray(s.nations) ? s.nations : [], events: Array.isArray(s.events) ? s.events : [], play: typeof s.play === 'number' ? s.play : undefined };
+    owners: s.owners && typeof s.owners === 'object' ? s.owners : {}, nations: Array.isArray(s.nations) ? s.nations : [], events: Array.isArray(s.events) ? s.events : [], play: typeof s.play === 'number' ? s.play : undefined,
+    planet: s.planet && typeof s.planet === 'object' && s.planet.v === 1 && typeof s.planet.heights === 'string' ? s.planet : undefined };
 }

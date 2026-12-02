@@ -1,4 +1,6 @@
 import { Capitals } from './capitals';
+import { customPlanet, useCustomPlanet } from './planet-assets';
+import { BIOME_KEYS } from '../../shared/planet-gen';
 import { ScenarioEditor } from './scenario-editor';
 import { applyScenario, registerScenario, type RawWorld, type Scenario } from '../../shared/scenario';
 import { EVENTS } from '../../shared/events';
@@ -102,10 +104,13 @@ let soundRef: Sound | null = null;
     const pol = polRef;
     if (!pol) { window.alert('The planet is still loading: try again in a moment.'); return; }
     const raw = await (await fetch(`${ASSET_BASE}world/provinces.json`)).json() as RawWorld;
-    const ed = new ScenarioEditor(pol, raw, {
+    // the editor always starts from the generated planet (not a painted one in play)
+    const homePol = customPlanet ? await Political.load(`${ASSET_BASE}world`) : pol;
+    const homeWorld = customPlanet ? await World.load(`${ASSET_BASE}world`) : world;
+    const ed = new ScenarioEditor(homePol, raw, {
       play: (sc) => mainMenu.newGameWith(sc.name),
       close: () => { /* back to the menu */ },
-    });
+    }, (lat, lon) => homeWorld?.sample(lat, lon).elevation ?? -3000);
     ed.open();
     if (new URLSearchParams(location.search).has('debug')) Object.assign(window, { sovEditor: ed });
   };
@@ -128,7 +133,7 @@ let soundRef: Sound | null = null;
   let world: World;
   let pol: Political;
   // single player: the world starts first, so the map can be drawn with the scenario it was made with
-  let started: { worker: Worker; scenario: Scenario | null } | null = null;
+  let started: Awaited<ReturnType<typeof startWorld>> | null = null;
   let startError: unknown = null;
   try {
     const starting = OFFLINE ? startWorld(ASSET_BASE).catch((e) => { startError = e; return null; }) : Promise.resolve(null);
@@ -136,7 +141,19 @@ let soundRef: Sound | null = null;
     [world, started] = await Promise.all([World.load(`${ASSET_BASE}world`), starting]);
     scenario = started?.scenario ?? null;
     registerScenario(scenario);
-    pol = await Political.load(`${ASSET_BASE}world`, scenario ? (d) => applyScenario(d as never, scenario) as never : undefined);
+    const built = started?.planet;
+    if (built) {
+      // a painted planet, built by the world's worker: the same grids and outlines drive the map
+      const cells = built.width * built.height;
+      const counts = Object.fromEntries(BIOME_KEYS.map((b) => [b, 0])) as Record<string, number>;
+      for (let i = 0; i < cells; i++) counts[BIOME_KEYS[built.biome[i]]]++;
+      world = World.fromArrays({
+        seed: built.seed, width: built.width, land_fraction: 1 - counts.ocean / cells, biomes: [...BIOME_KEYS] as never, biome_cells: counts as never,
+        imagery_credit: 'A planet painted in the scenario editor', tiles: { max_zoom: 6, tile_size: 256, format: 'jpg' }, lookup: { width: built.width, height: built.height },
+      }, built.width, built.height, built.biome, built.elev, built.temp, built.moist);
+      useCustomPlanet(built);
+      pol = Political.fromData(applyScenario(built.raw, scenario) as never, { grid: built.grid, width: built.width, height: built.height });
+    } else pol = await Political.load(`${ASSET_BASE}world`, scenario ? (d) => applyScenario(d as never, scenario) as never : undefined);
     mainMenu.setProgress('Waking the nations', 0.45);
   } catch (err) {
     document.querySelector('.main-menu')?.remove();
@@ -162,6 +179,7 @@ let soundRef: Sound | null = null;
   connRef = conn; gameRef = game; polRef = pol;
   mainMenu.setProgress('Drawing the map', 0.7);
   const gameMap = new GameMap(document.getElementById('map')!, world, pol);
+  void gameMap.refreshBorders(); // national borders as the land is held now (a scenario may have moved them)
   let lightsMode = false;
   let devMode = false;
   installTableSort(hudRoot); // click a column heading to sort by it

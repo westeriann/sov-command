@@ -19,12 +19,16 @@ import type { Fx } from '../../shared/events-more';
 import { ERA_NAMES } from '../../shared/research';
 import type { Political } from './political';
 import { hex } from './mini-globe';
+import { PAINT_H, PAINT_W, brush, decodeHeights, encodeHeights, generatePlanet, metres, openOcean, paintFrom, randomContinents } from '../../shared/planet-gen';
 import { deleteScenario, exportScenario, getScenario, importScenario, listScenarios, saveScenario } from './scenario-store';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-type Tab = 'nations' | 'events' | 'settings';
-type Tool = 'select' | 'paint' | 'capital';
+type Tab = 'planet' | 'nations' | 'events' | 'settings';
+type Tool = 'select' | 'paint' | 'capital' | 'sculpt';
+type Brush = 'land' | 'sea' | 'mountain' | 'smooth' | 'island';
+/** The province map the editor draws and paints on. */
+interface GridMap { width: number; height: number; grid: Uint16Array; idAt(lat: number, lon: number): number }
 interface EdNation { id: number; name: string; short: string; color: string; base?: RawNation }
 
 /** Effects an event answer can have, as the editor asks for them: [key, label, unit, scale to the game's number]. */
@@ -63,15 +67,30 @@ export class ScenarioEditor {
   private centres = new Map<number, { lon: number; lat: number; area: number }>();
   private queued = 0;
 
-  constructor(private pol: Political, private base: RawWorld, private actions: EditorActions) {
-    for (const p of base.provinces) { this.provinces.set(p.id, p); if (p.kind === 'land' && p.nation !== undefined) this.baseOwner.set(p.id, p.nation); }
-    this.owner = new Int32Array(Math.max(...base.provinces.map((p) => p.id)) + 1).fill(-1);
+  // the planet: the generated one (home), or one painted here and built into provinces
+  private pol!: GridMap;
+  private base!: RawWorld;
+  private home: { pol: GridMap; base: RawWorld };
+  private heights: Uint8Array | null = null; // the painting (720 x 360), while there is one
+  private paintChanged = false; // painted since the world was last built from it
+  private brushKind: Brush = 'land';
+  private brushSize = 8;
+  private landShare = 0.32;
+  private nationCount = 60;
+  private planetSeed = 1;
+  private heightUndo: Uint8Array[] = [];
+  private busyText = '';
+
+  constructor(pol: Political, base: RawWorld, private actions: EditorActions, private elevAt: (lat: number, lon: number) => number) {
+    this.home = { pol, base };
+    this.owner = new Int32Array(1);
+    this.setBase(pol, base);
     this.el = document.createElement('div');
     this.el.className = 'sc-editor';
     this.el.setAttribute('role', 'dialog');
     this.el.setAttribute('aria-label', 'Scenario editor');
     document.body.appendChild(this.el);
-    this.load(emptyScenario());
+    void this.load(emptyScenario());
     this.el.addEventListener('click', (e) => this.onClick(e));
     this.el.addEventListener('input', (e) => this.onInput(e, false));
     this.el.addEventListener('change', (e) => this.onInput(e, true));
@@ -87,8 +106,48 @@ export class ScenarioEditor {
 
   // ---- the scenario in hand ---------------------------------------------------------------
 
+  /** The planet the scenario is made on: its province map and world file. */
+  private setBase(pol: GridMap, base: RawWorld) {
+    this.pol = pol; this.base = base;
+    this.provinces.clear(); this.baseOwner.clear();
+    for (const p of base.provinces) { this.provinces.set(p.id, p); if (p.kind === 'land' && p.nation !== undefined) this.baseOwner.set(p.id, p.nation); }
+    this.owner = new Int32Array(Math.max(...base.provinces.map((p) => p.id)) + 1).fill(-1);
+  }
+
+  /** Build the world from a painting (shared with the game: the same painting and seed, the same planet). */
+  private async build(heights: Uint8Array, seed: number, nations: number) {
+    await this.busy('Building the planet: land, climate, provinces, cities and nations…');
+    const gen = generatePlanet(heights, seed, nations);
+    const { width, height, grid } = gen;
+    this.setBase({
+      width, height, grid,
+      idAt: (lat, lon) => grid[Math.min(height - 1, Math.max(0, Math.floor(((90 - lat) / 180) * height))) * width + (Math.floor((((lon + 180) % 360 + 360) % 360) / 360 * width) % width)],
+    }, gen.raw);
+    this.busyText = '';
+  }
+
+  /** Say what is happening (and let the page draw it) before a long piece of work. */
+  private async busy(text: string) {
+    this.busyText = text;
+    this.renderTop();
+    const h = this.el.querySelector<HTMLElement>('.sc-hover');
+    if (h) h.innerHTML = `<b>${esc(text)}</b>`;
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)));
+  }
+
   /** Begin editing a scenario (a fresh one: the planet as generated). */
-  private load(sc: Scenario, savedName?: string) {
+  private async load(sc: Scenario, savedName?: string) {
+    if (sc.planet) {
+      const p = sc.planet;
+      this.heights = await decodeHeights(p.heights, p.w * p.h);
+      this.planetSeed = p.seed; this.nationCount = p.nations;
+      await this.build(this.heights, p.seed, p.nations);
+    } else if (this.heights || this.base !== this.home.base) {
+      this.heights = null;
+      this.setBase(this.home.pol, this.home.base);
+    }
+    this.paintChanged = false;
+    this.heightUndo = [];
     this.sc = JSON.parse(JSON.stringify(sc));
     this.savedName = savedName;
     this.dirty = false;
@@ -159,7 +218,7 @@ export class ScenarioEditor {
   private render() {
     this.el.innerHTML = `<header class="sc-top"></header>
       <div class="sc-body">
-        <aside class="sc-side"><div class="sc-tabs" role="tablist">${(['nations', 'events', 'settings'] as Tab[]).map((t) => `<button type="button" role="tab" data-sc="tab" data-tab="${t}" aria-selected="${this.tab === t}">${cap(t)}</button>`).join('')}</div><div class="sc-pane"></div></aside>
+        <aside class="sc-side"><div class="sc-tabs" role="tablist">${(['planet', 'nations', 'events', 'settings'] as Tab[]).map((t) => `<button type="button" role="tab" data-sc="tab" data-tab="${t}" aria-selected="${this.tab === t}">${cap(t)}</button>`).join('')}</div><div class="sc-pane"></div></aside>
         <div class="sc-map">
           <canvas></canvas>
           <div class="sc-tools" role="toolbar" aria-label="Map tools"></div>
@@ -177,6 +236,7 @@ export class ScenarioEditor {
   private renderTop() {
     const top = this.el.querySelector('.sc-top');
     if (!top) return;
+    if (this.busyText) { const st = top.querySelector('.sc-status'); if (st) st.textContent = this.busyText; return; }
     const saved = listScenarios();
     top.innerHTML = `<span class="label">SCENARIO EDITOR</span>
       <input class="text-input sc-name" data-f="name" maxlength="60" value="${esc(this.sc.name)}" aria-label="Scenario name">
@@ -197,6 +257,12 @@ export class ScenarioEditor {
     if (!t) return;
     const b = (k: Tool, label: string, key: string, hint: string) => `<button type="button" data-sc="tool" data-tool="${k}" aria-pressed="${this.tool === k}" title="${esc(hint)}">${label} <kbd>${key}</kbd></button>`;
     const sel = this.selected !== null ? this.nations.get(this.selected) : undefined;
+    if (this.tool === 'sculpt') {
+      t.innerHTML = `<span class="sc-brush">Painting the planet: <b>${cap(this.brushKind)}</b>, size ${this.brushSize} · right-drag moves the map</span>
+        <button type="button" data-sc="undo-paint" ${this.heightUndo.length ? '' : 'disabled'}>Undo</button>
+        <button type="button" data-sc="zoom" data-z="1.4" aria-label="Zoom in">+</button><button type="button" data-sc="zoom" data-z="0.7" aria-label="Zoom out">−</button>`;
+      return;
+    }
     t.innerHTML = `${b('select', 'Select', 'V', 'Click a nation to edit it; drag to move the map')}
       ${b('paint', 'Paint borders', 'B', 'Drag over provinces to give them to the chosen nation; Shift+click takes a whole nation')}
       ${b('capital', 'Set capital', 'C', 'Click one of the chosen nation\'s provinces')}
@@ -210,7 +276,7 @@ export class ScenarioEditor {
     const pane = this.el.querySelector<HTMLElement>('.sc-pane');
     if (!pane) return;
     const scroll = pane.scrollTop;
-    pane.innerHTML = this.tab === 'nations' ? this.nationsHtml() : this.tab === 'events' ? this.eventsHtml() : this.settingsHtml();
+    pane.innerHTML = this.tab === 'planet' ? this.planetHtml() : this.tab === 'nations' ? this.nationsHtml() : this.tab === 'events' ? this.eventsHtml() : this.settingsHtml();
     pane.scrollTop = scroll;
   }
 
@@ -218,6 +284,30 @@ export class ScenarioEditor {
     let n = 0, pop = 0;
     for (const p of this.provinces.values()) if (p.kind === 'land' && p.parent === undefined && this.owner[p.id] === id) { n++; pop += p.pop ?? 0; }
     return { n, pop };
+  }
+
+  private planetHtml() {
+    const painted = !!this.heights;
+    const b = (k: Brush, label: string, hint: string) => `<button type="button" class="chip${this.brushKind === k ? ' on' : ''}" data-sc="brush" data-brush="${k}" aria-pressed="${this.brushKind === k}" title="${esc(hint)}">${label}</button>`;
+    return `<section class="sc-form">
+      <div class="sc-form-head"><b>${painted ? 'A planet of your own' : 'The planet as generated'}</b></div>
+      <p class="hint">${painted ? 'Paint on the map: drag to raise land or sink it into the sea; right-drag moves the map. Then <b>Build the world</b>: provinces, cities, climate and nations are made from your painting.' : 'Every scenario starts on the generated planet. To make continents and islands of your own, start a painting:'}</p>
+      <div class="sc-row"><button type="button" class="claim" data-sc="start-paint" data-from="planet" title="This planet's land and seas, ready to change">From this planet</button>
+        <button type="button" class="claim" data-sc="start-paint" data-from="ocean" title="Open sea everywhere: paint every coast yourself">Open ocean</button>
+        <button type="button" class="claim" data-sc="start-paint" data-from="random" title="Continents at random">Random continents</button></div>
+      <label>Land for random continents <output>${Math.round(this.landShare * 100)}%</output><input type="range" data-f="p-land" min="0.1" max="0.6" step="0.02" value="${this.landShare}"></label>
+    </section>
+    ${painted ? `<section class="sc-form">
+      <div class="sc-form-head"><b>Brushes</b><span class="muted">paint by dragging on the map</span></div>
+      <div class="chips">${b('land', 'Land', 'Raise land out of the sea, and gently higher')}${b('sea', 'Sea', 'Sink land into the sea, and the sea deeper')}${b('mountain', 'Mountains', 'Raise mountains')}${b('smooth', 'Smooth', 'Soften heights and coasts')}${b('island', 'Island', 'Click to drop an island of the brush\'s size')}</div>
+      <label>Brush size <output>${this.brushSize}</output><input type="range" data-f="p-size" min="1" max="40" step="1" value="${this.brushSize}"></label>
+      <div class="sc-row"><button type="button" class="claim" data-sc="undo-paint" ${this.heightUndo.length ? '' : 'disabled'}>Undo stroke</button></div>
+    </section>
+    <section class="sc-form">
+      <label>Nations to found <output>${this.nationCount}</output><input type="range" data-f="p-nations" min="2" max="160" step="1" value="${this.nationCount}"></label>
+      <p class="hint">${this.paintChanged || this.base === this.home.base ? 'Build the world to make provinces, cities, climate and nations from the painting. Nations and borders you have edited start again.' : 'Built. Edit its nations in the Nations tab, or paint more and build again.'}</p>
+      <div class="sc-row"><button type="button" class="claim primary" data-sc="build">Build the world</button><button type="button" class="link" data-sc="drop-paint">Back to the generated planet</button></div>
+    </section>` : ''}`;
   }
 
   private nationsHtml() {
@@ -291,7 +381,7 @@ export class ScenarioEditor {
       <label>About it (shown when choosing it)<textarea class="text-input" data-f="desc" rows="4" maxlength="2000">${esc(this.sc.description ?? '')}</textarea></label>
       <label>The year it opens (1 January)<input class="text-input" type="number" min="1900" max="2300" data-f="year" value="${this.sc.year ?? 2026}"></label>
       <label>The player leads<select class="text-input" data-f="play"><option value="">Chosen on the map once the world opens</option>${nations.map((n) => `<option value="${n.id}" ${this.sc.play === n.id ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}</select></label>
-      <p class="hint">The land, seas and provinces are the planet's own. Continents and islands of your own making are the next part of the editor to come.</p>
+      <p class="hint">${this.heights ? 'The land and seas are your own painting (the Planet tab).' : 'The land and seas are the planet\'s own; paint continents and islands of your own in the Planet tab.'}</p>
       <div class="sc-row"><button type="button" class="claim" data-sc="reset-map">Undo all border changes</button>${this.savedName ? '<button type="button" class="claim danger" data-sc="delete">Delete this scenario</button>' : ''}</div>
     </section>`;
   }
@@ -303,7 +393,24 @@ export class ScenarioEditor {
     if (!t) return;
     const a = t.dataset.sc;
     if (a === 'close') this.close();
-    else if (a === 'tab') { this.tab = t.dataset.tab as Tab; this.renderPane(); }
+    else if (a === 'tab') { this.tab = t.dataset.tab as Tab; if (this.tab === 'planet' && this.heights) this.setTool('sculpt'); else if (this.tool === 'sculpt') this.setTool('select'); this.renderPane(); this.draw(); }
+    else if (a === 'brush') { this.brushKind = t.dataset.brush as Brush; this.setTool('sculpt'); this.renderPane(); }
+    else if (a === 'start-paint') {
+      if ((Object.keys(this.sc.owners).length || this.sc.nations.length || this.heights) && !window.confirm('Start a new painting? Your borders and nation changes start again.')) return;
+      const from = t.dataset.from;
+      this.planetSeed = Math.floor(Math.random() * 1e6);
+      this.heights = from === 'ocean' ? openOcean() : from === 'random' ? randomContinents(this.planetSeed, this.landShare) : paintFrom(this.elevAt);
+      this.paintChanged = true; this.heightUndo = [];
+      this.setTool('sculpt'); this.renderPane(); this.draw(); this.touched();
+    }
+    else if (a === 'undo-paint') { const h = this.heightUndo.pop(); if (h) { this.heights = h; this.paintChanged = true; this.renderPane(); this.draw(); } }
+    else if (a === 'build') void this.buildWorld();
+    else if (a === 'drop-paint') {
+      if (!window.confirm('Go back to the generated planet? Your painting, borders and nation changes are dropped.')) return;
+      this.heights = null; delete this.sc.planet;
+      this.setBase(this.home.pol, this.home.base);
+      this.resetNations(); this.setTool('select'); this.renderPane(); this.draw(); this.touched();
+    }
     else if (a === 'tool') this.setTool(t.dataset.tool as Tool);
     else if (a === 'undo') this.undoLast();
     else if (a === 'zoom') { this.scale = Math.max(this.minScale(), Math.min(80, this.scale * Number(t.dataset.z))); this.draw(); }
@@ -332,19 +439,21 @@ export class ScenarioEditor {
     }
     else if (a === 'new') {
       if (this.dirty && !window.confirm('Start a new scenario? Changes since you last saved will be lost.')) return;
-      this.load(emptyScenario()); this.render();
+      void this.load(emptyScenario()).then(() => this.render());
     }
-    else if (a === 'save') this.save();
-    else if (a === 'export') exportScenario(this.current());
-    else if (a === 'import') void importScenario().then((r) => { if (typeof r === 'string') { window.alert(r); return; } this.load(r); this.dirty = true; this.render(); });
+    else if (a === 'save') void this.save();
+    else if (a === 'export') void (this.heights && this.paintChanged ? this.buildWorld() : Promise.resolve()).then(() => exportScenario(this.current()));
+    else if (a === 'import') void importScenario().then((r) => { if (typeof r === 'string') { window.alert(r); return; } void this.load(r).then(() => { this.dirty = true; this.render(); }); });
     else if (a === 'delete' && this.savedName) {
       if (!window.confirm(`Delete "${this.savedName}"?`)) return;
-      deleteScenario(this.savedName); this.load(emptyScenario()); this.render();
+      deleteScenario(this.savedName); void this.load(emptyScenario()).then(() => this.render());
     }
     else if (a === 'play') {
-      if (!this.save()) return;
-      this.el.remove(); document.body.classList.remove('editor-open');
-      this.actions.play(this.current());
+      void this.save().then((ok) => {
+        if (!ok) return;
+        this.el.remove(); document.body.classList.remove('editor-open');
+        this.actions.play(this.current());
+      });
     }
   }
 
@@ -358,7 +467,14 @@ export class ScenarioEditor {
       if (!t.value) return;
       if (this.dirty && !window.confirm('Open another scenario? Changes since you last saved will be lost.')) { t.value = ''; return; }
       const sc = getScenario(t.value);
-      if (sc) { this.load(sc, sc.name); this.render(); }
+      if (sc) void this.load(sc, sc.name).then(() => this.render());
+      return;
+    }
+    if (f === 'p-land' || f === 'p-size' || f === 'p-nations') {
+      const v = Number(t.value);
+      if (f === 'p-land') this.landShare = v; else if (f === 'p-size') this.brushSize = v; else { this.nationCount = v; this.paintChanged = true; }
+      const out = t.parentElement?.querySelector('output');
+      if (out) out.textContent = f === 'p-land' ? `${Math.round(v * 100)}%` : String(v);
       return;
     }
     if (f === 'filter') { this.filter = t.value; if (committed) return; this.renderPane(); const i = this.el.querySelector<HTMLInputElement>('[data-f="filter"]'); i?.focus(); i?.setSelectionRange(i.value.length, i.value.length); return; }
@@ -399,7 +515,34 @@ export class ScenarioEditor {
 
   private currentEvent(): ScenarioEvent | undefined { return this.sc.events.find((x) => x.id === this.eventSel); }
 
-  private save() {
+  /** Build the world from the painting: the scenario's nations, borders and nation-bound events start again. */
+  private async buildWorld() {
+    if (!this.heights) return;
+    await this.build(this.heights, this.planetSeed, this.nationCount);
+    this.sc.planet = { v: 1, w: PAINT_W, h: PAINT_H, seed: this.planetSeed, nations: this.nationCount, heights: await encodeHeights(this.heights) };
+    this.paintChanged = false;
+    this.resetNations();
+    this.tab = 'nations';
+    this.setTool('select');
+    this.renderPane(); this.renderTools(); this.draw(); this.touched();
+    this.hover(`Built: ${this.base.nations.length} nations on ${this.base.provinces.filter((p) => p.kind === 'land' && !p.city).length} provinces. Click a nation to edit it.`);
+  }
+
+  /** Nations and borders as the base planet has them (after the planet changed). */
+  private resetNations() {
+    this.sc.owners = {}; this.sc.nations = []; this.sc.play = undefined;
+    for (const ev of this.sc.events) if (typeof ev.to === 'number') ev.to = 'players';
+    this.owner.fill(-1);
+    for (const [id, n] of this.baseOwner) this.owner[id] = n;
+    this.followCities();
+    this.nations.clear();
+    for (const n of this.base.nations) this.nations.set(n.id, { id: n.id, name: n.name, short: n.short, color: n.color, base: n });
+    this.selected = null; this.undo = [];
+    this.recentre();
+  }
+
+  private async save() {
+    if (this.heights && this.paintChanged) await this.buildWorld(); // the painting goes into the world before it is kept
     const sc = this.current();
     if (!sc.name.trim()) { window.alert('Give the scenario a name first.'); return false; }
     if (sc.name !== this.savedName && getScenario(sc.name) && !window.confirm(`There is already a scenario called "${sc.name}". Replace it?`)) return false;
@@ -411,6 +554,8 @@ export class ScenarioEditor {
   }
 
   private setTool(t: Tool) {
+    if (t === 'sculpt' && !this.heights) t = 'select';
+    if (t !== 'sculpt' && this.tool === 'sculpt' && this.tab === 'planet') this.tab = 'nations';
     if ((t === 'paint' || t === 'capital') && this.selected === null) { this.hover('Choose a nation first: click it on the map, or in the list, or make a new one.'); this.tool = 'select'; }
     else this.tool = t;
     this.renderTools();
@@ -493,8 +638,36 @@ export class ScenarioEditor {
       this.draw();
     };
     c.addEventListener('contextmenu', (e) => e.preventDefault());
+    let sculpting = false;
+    const cellAt = (e: PointerEvent): [number, number] | null => {
+      const r = c.getBoundingClientRect();
+      const lon = this.lon0 + (e.clientX - r.left - r.width / 2) / this.scale, lat = this.lat0 - (e.clientY - r.top - r.height / 2) / this.scale;
+      if (lat > 90 || lat < -90) return null;
+      return [Math.floor(((((lon + 180) % 360) + 360) % 360) / 360 * PAINT_W) % PAINT_W, Math.min(PAINT_H - 1, Math.floor(((90 - lat) / 180) * PAINT_H))];
+    };
+    const sculpt = (e: PointerEvent) => {
+      const at = cellAt(e);
+      if (!at || !this.heights) return;
+      if (this.brushKind === 'island') {
+        // a ragged island: a few overlapping blobs of land, a hill or two
+        for (let k = 0; k < 7; k++) {
+          const a = Math.random() * Math.PI * 2, d = Math.random() * this.brushSize * 0.6;
+          brush(this.heights, Math.round(at[0] + Math.cos(a) * d * 1.3), Math.round(at[1] + Math.sin(a) * d), Math.max(1, this.brushSize * (0.35 + Math.random() * 0.4)), 'land', 1);
+        }
+        brush(this.heights, at[0], at[1], Math.max(1, this.brushSize * 0.3), 'mountain', 0.4);
+      } else brush(this.heights, at[0], at[1], this.brushSize, this.brushKind, this.brushKind === 'mountain' ? 0.35 : 0.6);
+      this.paintChanged = true;
+      this.draw();
+    };
     c.addEventListener('pointerdown', (e) => {
       c.setPointerCapture(e.pointerId);
+      if (this.tool === 'sculpt' && e.button === 0 && this.heights) {
+        this.heightUndo.push(Uint8Array.from(this.heights));
+        if (this.heightUndo.length > 12) this.heightUndo.shift();
+        sculpting = this.brushKind !== 'island';
+        sculpt(e);
+        return;
+      }
       const pan = e.button !== 0 || this.tool === 'select';
       drag = { x: e.clientX, y: e.clientY, lon: this.lon0, lat: this.lat0, pan };
       if (pan || e.button !== 0) return;
@@ -515,6 +688,12 @@ export class ScenarioEditor {
       } else paint(e);
     });
     c.addEventListener('pointermove', (e) => {
+      if (sculpting) { sculpt(e); return; }
+      if (this.tool === 'sculpt' && !drag && this.heights) {
+        const at = cellAt(e);
+        if (at) { const m = metres(this.heights[at[1] * PAINT_W + at[0]]); this.hover(m > 0 ? `Land, ${Math.round(m)} m high` : `Sea, ${Math.round(-m)} m deep`); }
+        return;
+      }
       if (drag?.pan) {
         this.lon0 = drag.lon - (e.clientX - drag.x) / this.scale;
         this.lat0 = Math.max(-80, Math.min(80, drag.lat + (e.clientY - drag.y) / this.scale));
@@ -528,6 +707,7 @@ export class ScenarioEditor {
       this.hover(p.kind === 'sea' ? `${esc(p.name)} · sea` : `<b>${esc(p.name)}</b> · ${n ? esc(n.name) : 'no nation'}${p.pop ? ` · ${(p.pop / 1e6).toFixed(2)}m people` : ''}`);
     });
     c.addEventListener('pointerup', (e) => {
+      if (sculpting) { sculpting = false; this.renderTools(); if (this.tab === 'planet') this.renderPane(); return; }
       const was = drag;
       drag = null;
       if (stroke) {
@@ -614,7 +794,17 @@ export class ScenarioEditor {
       if (diffNation(r) || diffNation(d) || (r > 0 && kindSea[r]) || (d > 0 && kindSea[d])) px[i] = oa === this.selected ? bright.get(oa) ?? px[i] : border.get(oa) ?? px[i];
       else if (fine && ((r > 0 && r !== a) || (d > 0 && d !== a))) { const v = px[i]; px[i] = (255 << 24) | (((v >> 16) & 255) * 0.8 << 16) | (((v >> 8) & 255) * 0.8 << 8) | ((v & 255) * 0.8); }
     }
+    if (this.heights && this.tab === 'planet') {
+      const h = this.heights, hx = new Int32Array(W);
+      for (let x = 0; x < W; x++) hx[x] = Math.floor((gx[x] / GW) * PAINT_W);
+      for (let y = 0; y < H; y++) {
+        if (gy[y] < 0) continue;
+        const row = Math.floor((gy[y] / GH) * PAINT_H) * PAINT_W;
+        for (let x = 0; x < W; x++) px[y * W + x] = HEIGHT_RAMP[h[row + hx[x]]];
+      }
+    }
     g.putImageData(img, 0, 0);
+    if (this.heights && this.tab === 'planet') return;
     // names over the land, where they fit
     g.textAlign = 'center'; g.textBaseline = 'middle';
     for (const [id, ctr] of this.centres) {
@@ -649,6 +839,22 @@ export class ScenarioEditor {
     }
   }
 }
+
+/** Colours for painted heights (packed ABGR): the sea darker with depth; land green, then brown, then snow. */
+const HEIGHT_RAMP = (() => {
+  const out = new Uint32Array(256);
+  const mix = (a: number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
+  for (let v = 0; v < 256; v++) {
+    let c: number[];
+    if (v < 128) c = mix([8, 24, 52], [52, 118, 168], Math.pow(v / 127, 2));
+    else {
+      const m = (v - 128) * 50;
+      c = m < 400 ? mix([78, 128, 62], [128, 146, 76], m / 400) : m < 1800 ? mix([128, 146, 76], [150, 118, 78], (m - 400) / 1400) : m < 3500 ? mix([150, 118, 78], [120, 104, 92], (m - 1800) / 1700) : mix([120, 104, 92], [236, 238, 242], Math.min(1, (m - 3500) / 1500));
+    }
+    out[v] = (255 << 24) | (Math.round(c[2]) << 16) | (Math.round(c[1]) << 8) | Math.round(c[0]);
+  }
+  return out;
+})();
 
 /** Set one of an answer's effects from what the editor asks for (percentages become shares). */
 function setFx(fx: Fx, k: string, v: number) {

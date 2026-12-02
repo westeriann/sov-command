@@ -70,6 +70,13 @@ export class World {
     return w;
   }
 
+  /** A planet built in the game (a painted one): its grids as they are. */
+  static fromArrays(meta: WorldMeta, width: number, height: number, biome: Uint8Array, elev: Int16Array, temp: Int8Array, moist: Uint8Array) {
+    const w = new World(meta);
+    Object.assign(w, { width, height, biome, elev, temp, moist });
+    return w;
+  }
+
   private parse(buf: ArrayBuffer) {
     const magic = new TextDecoder().decode(new Uint8Array(buf, 0, 4));
     if (magic !== 'SCT2') throw new Error(`terrain.bin: unexpected format ${magic}`);
